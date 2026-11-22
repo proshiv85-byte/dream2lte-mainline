@@ -31,7 +31,7 @@ What works
   Touch, display (brightness, screen off), GPU (panfrost), WiFi, Bluetooth,
   headphone audio, hardware video decoding (also in Firefox, H.264/HEVC),
   CPU frequency scaling and idle, thermal, charging, battery, USB networking
-  and USB host (OTG), microSD (slow, read at ~3 MB/s).
+  and USB host (OTG), microSD (~18 MB/s reads).
 
 Known limitations
   - No calls/SMS, camera, GPS, fingerprint. Loudspeaker, earpiece and

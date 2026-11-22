@@ -21,7 +21,7 @@ already works.
 
 | # | Item | Why it matters | Effort | Notes |
 |---|---|---|---|---|
-| 8 | **microSD above 7 MHz** | Reads at 3.3 MB/s; a normal card does 20+ MB/s. | M–L | Already ruled out: sample phases, clock source/divider, I/O voltage, drive strength, clock gating, FIFO quirk. Next: vendor dw_mmc init registers and tuning, the high-speed switch (CMD6), pin pulls. **Writes are off-limits on the current card**: write testing needs a spare card. |
+| 8 | ~~microSD above 7 MHz~~, UHS | **High speed done** (41.6 MHz, ~18 MB/s reads): the cause was the extended TMOUT layout. | M | Next: UHS-I SDR50/SDR104 (1.8 V switch through LDO2, tuning, a 200 MHz card clock: the vendor uses an 800 MHz parent), for 50+ MB/s. Exactly 50 MHz in high-speed mode also needs a 200 MHz `ciu` clock (now 166.6 MHz from SHARED4). |
 | 9 | **Power domains (G3D first)** | GPU and other blocks stay powered even when idle. | M | G3D PMU config 0x164840e0 / status 0x164840e4; vendor also turns PLL_G3D on in CMU_G3D. Mainline `exynos-pm-domains` may work with a new compatible. |
 | 10 | ~~Hardware video decode (MFC)~~ | **Done** (H.264, HEVC, VP8, VP9 via V4L2; Firefox H.264/HEVC with the patched libavcodec). | — | Follow-ups: VP9 in Firefox (its bundled decoder has no V4L2), the encoder (untested). |
 | 11 | **GPU AFBC warning** | Mesa prints "Tile size is smaller than AFBC superblock"; harmless so far. | S | Check Mesa's panfrost AFBC handling for G71 / disable AFBC for scanout. |

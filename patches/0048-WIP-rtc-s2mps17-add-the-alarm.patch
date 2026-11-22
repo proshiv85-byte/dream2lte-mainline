@@ -1,7 +1,7 @@
 From c62e11d576df04438c1728ea3f94bcff5d53232c Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Sun, 15 Nov 2026 10:47:51 +0200
-Subject: [PATCH 48/51] WIP: rtc: s2mps17: add the alarm
+Subject: [PATCH 48/53] WIP: rtc: s2mps17: add the alarm
 
 Alarm 0 (one enable bit per time field, committed with AUDR) raises
 RTCA0 in the PMIC's INT2 register, which signals on the PMIC interrupt

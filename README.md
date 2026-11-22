@@ -21,7 +21,7 @@ It boots the ARMtix root filesystem from the internal UFS (the USERDATA partitio
 | GPU (Mali-G71 MP20) | works: `panfrost` + Mesa (OpenGL ES 3.1, OpenGL 3.1, reported as 3.3 for apps, see Rootfs notes), DVFS 260–546 MHz, sway renders on it |
 | WiFi (BCM4361) | works: scan and connect, 2.4 + 5 GHz, via `brcmfmac` (needs the Samsung firmware, see below) |
 | Thermal | works: CPU, GPU and ISP sensors, CPUs throttle at 80 °C (big) / 90 °C (little), shutdown at 115 °C; battery, charger and USB connector thermistors |
-| microSD | reads work at reduced speed (~3.3 MB/s, card clock capped at 7 MHz for now) |
+| microSD | works: SD high-speed mode (41.6 MHz), reads ~18 MB/s, writes as fast as the card allows (~6 MB/s on mine). No UHS (1.8 V) modes yet |
 | Display | works: DRM driver (`exynosdrm`), GPU buffers flipped straight to the panel at 60 Hz; brightness (`/sys/class/backlight/panel`), screen off (`swaymsg "output * power off"`) |
 | Touchscreen (STM FTS8) | works |
 | Buttons | works |
@@ -72,8 +72,11 @@ It boots the ARMtix root filesystem from the internal UFS (the USERDATA partitio
 - CPU idle: PSCI core power-down; `exynos8895-cpupm` sets the core's PMU
   power configuration around it (and disarms the cluster power-down the
   bootloader leaves enabled, which loses the L2 contents)
-- microSD: card supplies (S2MPS17 LDO2 + switched VDD) and slot; an mmc
-  block fix for requests stuck in single-block mode after a retry
+- microSD: card supplies (S2MPS17 LDO2 + switched VDD) and slot; the
+  Exynos8895 `dw_mmc` data timeout register uses the extended layout
+  (multiplier in TMOUT[10:8], like ARTPEC-8), without which every read above
+  ~7 MHz timed out at once; an mmc block fix for requests stuck in
+  single-block mode after a retry
 - watchdog: Exynos8895 variant of `s3c2410_wdt`; the APM firmware is
   stopped before a reset like on the vendor kernel
 - MAX77865 charger: charge current by charger type (BC1.2 detection of the
@@ -343,10 +346,10 @@ ARMtix was made for the 4.4 kernel. To run the same rootfs on both kernels:
 - PulseAudio: sinks that may be missing (the 4.4 speaker sink, cards that
   aren't plugged in) have to be optional (`.nofail`), otherwise waybar's
   volume module hangs
-- [`rootfs/10-microsd.rules`](rootfs/10-microsd.rules): udev rule that marks
-  the microSD card read-only (my card's data must not be touched; drop that
-  line if you want to write to yours) and keeps requests short enough for the
-  current low card clock
+- [`rootfs/60-by-name.rules`](rootfs/60-by-name.rules): udev rule for the
+  Android-style `/dev/block/by-name/<GPT name>` links (`BOOT`, `USERDATA`,
+  `EFS`, ...) to the UFS partitions, as on the vendor kernel; the TWRP zip
+  installs it to `/etc/udev/rules.d`
 - [`rootfs/firefox-user.js`](rootfs/firefox-user.js): Firefox settings for
   the phone (copy to the profile as `user.js`): pinch zoom in and out with
   phone-style page layout

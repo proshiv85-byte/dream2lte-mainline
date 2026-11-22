@@ -74,11 +74,7 @@ echo ">> modules + mainline files"
 M=$STAGE/mainline-root
 mkdir -p "$M/usr/lib" "$M/etc/udev/rules.d"
 cp -a out/modules/lib/modules "$M/usr/lib/"
-cat > "$M/etc/udev/rules.d/60-microsd.rules" <<'EOF'
-# The microSD card runs at a low clock on mainline for now: keep requests
-# short enough for the dw_mmc read timeout.
-ACTION=="add|change", SUBSYSTEM=="block", KERNEL=="mmcblk[0-9]", ATTR{queue/max_sectors_kb}="256"
-EOF
+cp rootfs/60-by-name.rules "$M/etc/udev/rules.d/"
 mkdir -p "$M/etc/pulse/daemon.conf.d"
 cat > "$M/etc/pulse/daemon.conf.d/50-mainline.conf" <<'EOF'
 # Stay running: PulseAudio exits after 20 s idle and the next client (a

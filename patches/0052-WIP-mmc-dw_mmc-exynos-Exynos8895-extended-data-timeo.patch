@@ -1,0 +1,58 @@
+From d4279b32a7cbe7995c3f18cfb5f538a105dd7409 Mon Sep 17 00:00:00 2001
+From: proshiv85-byte <proshiv85@gmail.com>
+Date: Sun, 22 Nov 2026 09:52:10 +0200
+Subject: [PATCH 52/53] WIP: mmc: dw_mmc-exynos: Exynos8895 extended data
+ timeout
+
+The Exynos8895 controller has the extended TMOUT layout of ARTPEC-8
+(TMOUT[10:8] multiplier, TMOUT[31:11] count in steps of 8), as Samsung's
+vendor driver programs it. Written as a plain count, the low three bits
+of the count become the multiplier; for most card clocks they are 0 and
+every read ends at once in a data read timeout. That is why reads only
+worked at 6.94 MHz (count 694011, low bits 3).
+
+Match samsung,exynos8895-dw-mshc-smu to the Exynos7 driver data plus the
+extended timeout helpers already used for ARTPEC-8.
+
+Assisted-by: Claude Opus 5.5 (Anthropic)
+---
+ drivers/mmc/host/dw_mmc-exynos.c | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/drivers/mmc/host/dw_mmc-exynos.c b/drivers/mmc/host/dw_mmc-exynos.c
+index 4b76b997d..03908d57d 100644
+--- a/drivers/mmc/host/dw_mmc-exynos.c
++++ b/drivers/mmc/host/dw_mmc-exynos.c
+@@ -640,6 +640,23 @@ static const struct dw_mci_drv_data exynos_drv_data = {
+ 	.prepare_hs400_tuning	= dw_mci_exynos_prepare_hs400_tuning,
+ };
+ 
++/*
++ * Exynos8895: like Exynos7, but TMOUT has the extended data timeout layout
++ * (TMOUT[10:8] multiplier, TMOUT[31:11] count) like ARTPEC-8.
++ */
++static const struct dw_mci_drv_data exynos8895_drv_data = {
++	.caps			= exynos_dwmmc_caps,
++	.num_caps		= ARRAY_SIZE(exynos_dwmmc_caps),
++	.common_caps		= MMC_CAP_CMD23,
++	.init			= dw_mci_exynos_priv_init,
++	.set_ios		= dw_mci_exynos_set_ios,
++	.parse_dt		= dw_mci_exynos_parse_dt,
++	.execute_tuning		= dw_mci_exynos_execute_tuning,
++	.prepare_hs400_tuning	= dw_mci_exynos_prepare_hs400_tuning,
++	.set_data_timeout	= dw_mci_exynos_set_data_timeout,
++	.get_drto_clks		= dw_mci_exynos_get_drto_clks,
++};
++
+ static const struct dw_mci_drv_data artpec_drv_data = {
+ 	.common_caps		= MMC_CAP_CMD23,
+ 	.init			= dw_mci_exynos_priv_init,
+@@ -663,6 +680,8 @@ static const struct of_device_id dw_mci_exynos_match[] = {
+ 			.data = &exynos_drv_data, },
+ 	{ .compatible = "samsung,exynos7-dw-mshc-smu",
+ 			.data = &exynos_drv_data, },
++	{ .compatible = "samsung,exynos8895-dw-mshc-smu",
++			.data = &exynos8895_drv_data, },
+ 	{ .compatible = "samsung,exynos7870-dw-mshc",
+ 			.data = &exynos_drv_data, },
+ 	{ .compatible = "samsung,exynos7870-dw-mshc-smu",

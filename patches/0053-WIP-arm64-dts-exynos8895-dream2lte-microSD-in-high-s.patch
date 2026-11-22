@@ -1,0 +1,39 @@
+From 863d4f3f0958e5c39c8f32a136daf5fc7466d48f Mon Sep 17 00:00:00 2001
+From: proshiv85-byte <proshiv85@gmail.com>
+Date: Sun, 22 Nov 2026 09:52:11 +0200
+Subject: [PATCH 53/53] WIP: arm64: dts: exynos8895-dream2lte: microSD in
+ high-speed mode
+
+With the data timeout fixed, the card no longer needs the 8 MHz cap:
+drop it and enable SD high-speed mode (41.6 MHz from the 166.6 MHz ciu
+clock, ~18 MB/s reads).
+
+Assisted-by: Claude Opus 5.5 (Anthropic)
+---
+ arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts | 8 ++------
+ 1 file changed, 2 insertions(+), 6 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts b/arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts
+index adbbcb87e..80c8831bd 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts
+@@ -316,17 +316,13 @@ &decon {
+ 	status = "okay";
+ };
+ 
+-/*
+- * microSD. No UHS, the card stays at 3.3 V signalling. Data reads only work
+- * reliably up to ~7 MHz so far (above that the card's data never arrives,
+- * whatever the sample/drive phase), so the clock is capped for now.
+- */
++/* microSD. No UHS yet, the card stays at 3.3 V signalling. */
+ &mmc {
+ 	pinctrl-0 = <&sd2_clk &sd2_cmd &sd2_bus1 &sd2_bus4 &sd2_cd>;
+ 	pinctrl-names = "default";
+ 
+ 	bus-width = <4>;
+-	max-frequency = <8000000>;
++	cap-sd-highspeed;
+ 	card-detect-delay = <200>;
+ 	cd-gpios = <&gpa1 5 GPIO_ACTIVE_LOW>;
+ 	clock-frequency = <800000000>;

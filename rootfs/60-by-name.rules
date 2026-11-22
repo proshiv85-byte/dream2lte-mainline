@@ -1,0 +1,5 @@
+# /dev/block/by-name/<GPT name> links for the internal UFS partitions, like
+# Android's ueventd (and TWRP) make them on the vendor kernel:
+# /dev/block/by-name/BOOT, .../USERDATA, .../EFS, ...
+# The kernel reports the GPT partition name as PARTNAME in the uevent.
+ACTION!="remove", SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", KERNEL=="sd*", ENV{PARTNAME}=="?*", SYMLINK+="block/by-name/$env{PARTNAME}"
