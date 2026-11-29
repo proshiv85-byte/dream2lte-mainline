@@ -127,3 +127,8 @@ CONFIG_UPROBES=y
 CONFIG_UPROBE_EVENTS=y
 CONFIG_BPF_EVENTS=y
 CONFIG_PM_WAKELOCKS=y
+# ART: the ROM's boot image and odex are built for the userfaultfd (CMC) GC
+# (ro.dalvik.vm.enable_uffd_gc=true). Without it odrefresh rejected them all
+# ("Userfaultfd GC check failed"), recompiled the boot image into the tmpfs /data
+# on every boot and apps ran without compiled code (47% janky frames).
+CONFIG_USERFAULTFD=y

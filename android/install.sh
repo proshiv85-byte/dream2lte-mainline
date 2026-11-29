@@ -57,11 +57,63 @@ grep -q '^# ---- mainline test boot' "$TMP/init.rc" && { echo "$SYSRC already ha
 cat android/init/mainline.rc >> "$TMP/init.rc"
 ph "mkdir -p $M/mainline/vendor"
 adb push "$TMP/init.rc" $M/mainline/init.rc >/dev/null
+# graphics libraries: only when they changed. From a running test boot the old files stay
+# mapped through the /vendor/lib64 overlay, so replacing them pins their space on the
+# 44 MB /metadata until the next reboot ("No space left on device").
+want=$(cd $STAGE && find lib64 -type f | sort | xargs md5sum | md5sum | cut -d' ' -f1)
+have=$(ph "cd $M/mainline/vendor 2>/dev/null && find lib64 -type f | sort | xargs md5sum | md5sum" | cut -d' ' -f1)
+if [ "$want" = "$have" ]; then
+	echo "graphics libraries unchanged"
+	ph "chmod u=rwX,go=rX $M/mainline/init.rc; { chcon u:object_r:metadata_file:s0 $M/mainline/init.rc; true; }"
+else
 tar -C $STAGE -cf "$TMP/gfx.tar" lib64
 adb push "$TMP/gfx.tar" $PUSHTMP/mainline-gfx.tar >/dev/null
 ph "cd $M/mainline/vendor && rm -rf lib64 && tar -xf $PUSHTMP/mainline-gfx.tar && rm $PUSHTMP/mainline-gfx.tar &&
     chown -R 0:0 lib64 && chmod -R u=rwX,go=rX lib64 $M/mainline/init.rc &&
-    chcon -R u:object_r:vendor_file:s0 lib64 && chcon u:object_r:metadata_file:s0 $M/mainline/init.rc && sync"
+    { chcon -R u:object_r:vendor_file:s0 lib64; chcon u:object_r:metadata_file:s0 $M/mainline/init.rc; true; } && sync"
+# TWRP's busybox chcon returns 1 even when it relabels: check the labels instead
+ph "ls -Z $M/mainline/vendor/lib64/hw/hwcomposer.drm.so" | grep -q vendor_file ||
+	{ echo "relabeling /metadata/mainline failed" >&2; exit 1; }
+fi
+# Wi-Fi: modules (android/build.sh), the modprobe helper, and the firmware copied on the
+# phone from the vendor partition (Samsung's files stay on the phone)
+MODS=out/android/modules
+if [ -d $MODS ]; then
+	# the VENDOR partition itself, not /vendor: on a test boot files there are bind-mounted
+	VEN=$PUSHTMP/mainline-ven
+	ph "mkdir -p $VEN; mount | grep -q ' $VEN ' || mount -o ro /dev/block/by-name/VENDOR $VEN"
+	ph "rm -rf $M/mainline/modules && mkdir -p $M/mainline/modules $M/mainline/firmware/brcm"
+	for f in $MODS/*.ko; do adb push "$f" $M/mainline/modules/ >/dev/null; done
+	adb push android/init/modprobe.sh $M/mainline/modprobe.sh >/dev/null
+	adb push android/init/postboot.sh $M/mainline/postboot.sh >/dev/null
+	adb push android/init/display_settings.xml $M/mainline/display_settings.xml >/dev/null
+	adb push android/init/vintf-empty.xml $M/mainline/vintf-empty.xml >/dev/null
+	# the phone's vendor manifest minus the radio HALs (no modem driver on mainline)
+	adb pull $VEN/etc/vintf/manifest.xml "$TMP/vendor-manifest.xml" >/dev/null
+	python3 -I - "$TMP/vendor-manifest.xml" <<'PYEOF'
+import re, sys
+p = sys.argv[1]; s = open(p).read()
+drop = lambda m: re.match(r"(android|vendor\.samsung)\.hardware\.radio(\.|$)", m) is not None
+out, n = [], 0
+for part in re.split(r"(\s*<hal\b.*?</hal>)", s, flags=re.S):
+    m = re.search(r"<hal\b.*?<name>([^<]+)</name>", part, re.S)
+    if m and drop(m.group(1)):
+        n += 1; continue
+    out.append(part)
+assert n > 0, "no radio HALs found"
+open(p, "w").write("".join(out))
+print("  vendor manifest: %d radio HALs removed" % n)
+PYEOF
+	adb push "$TMP/vendor-manifest.xml" $M/mainline/vendor-manifest.xml >/dev/null
+	ph "cd $M/mainline/firmware/brcm &&
+	    cp $VEN/etc/wifi/bcmdhd_sta.bin_b0 brcmfmac4361-pcie.bin &&
+	    cp $VEN/etc/wifi/nvram.txt_r02j_b0 brcmfmac4361-pcie.txt &&
+	    cp $VEN/etc/wifi/bcmdhd_clm.blob brcmfmac4361-pcie.clm_blob &&
+	    chmod 755 $M/mainline/modprobe.sh $M/mainline/postboot.sh && chmod 644 $M/mainline/modules/*.ko $M/mainline/vintf-empty.xml $M/mainline/vendor-manifest.xml $M/mainline/display_settings.xml * &&
+	    { chcon -R u:object_r:metadata_file:s0 $M/mainline/modules $M/mainline/firmware $M/mainline/modprobe.sh $M/mainline/postboot.sh; chcon u:object_r:vendor_configs_file:s0 $M/mainline/vintf-empty.xml $M/mainline/vendor-manifest.xml; true; }"
+	ph "umount $VEN; rmdir $VEN" || true
+	echo "installed $(ls $MODS | wc -l) modules and the Wi-Fi firmware"
+fi
 echo "installed init.rc and $(du -sh $STAGE/lib64 | cut -f1) of libraries to /metadata/mainline"
 if [ $MODE = twrp ]; then
 	ph "cd /; umount $M; umount /tmp/mainline-sys" || true

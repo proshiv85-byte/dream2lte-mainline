@@ -1,0 +1,9 @@
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<!-- mainline test boot: render at 1080x2220 (FHD+, density 360 = the same UI size as
+     1440x2960 at 480). At full WQHD+ SurfaceFlinger missed 15% of the frames of app
+     open/close animations (21% janky timeline frames); at FHD+ 5%. Copied into the tmpfs
+     /data by mainline.rc before system_server starts. -->
+<display-settings>
+<config identifier="0" />
+<display name="local:0" forcedWidth="1080" forcedHeight="2220" forcedDensity="360" />
+</display-settings>

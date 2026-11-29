@@ -1,0 +1,3 @@
+<!-- mainline test boot: replaces the vendor Wi-Fi HAL's VINTF fragment (see mainline.rc) -->
+<manifest version="9.0" type="device">
+</manifest>

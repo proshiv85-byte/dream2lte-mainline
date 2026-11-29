@@ -32,7 +32,17 @@ if [ ! -f "$B/.config" ] || [ -n "$(find android/kernel.fragment config/dream2lt
 		"$B/local.fragment" "$B/android.fragment" >/dev/null
 	$M olddefconfig >/dev/null
 fi
-$M Image exynos/exynos8895-dream2lte.dtb
+$M Image exynos/exynos8895-dream2lte.dtb modules
+# modules Android loads from /metadata (mainline.rc insmods them, the modprobe helper
+# serves the kernel's own request_module): Wi-Fi
+rm -rf "$O/modules" && mkdir -p "$O/modules"
+for m in net/rfkill/rfkill.ko net/wireless/cfg80211.ko \
+	drivers/net/wireless/broadcom/brcm80211/brcmutil/brcmutil.ko \
+	drivers/net/wireless/broadcom/brcm80211/brcmfmac/brcmfmac.ko \
+	drivers/net/wireless/broadcom/brcm80211/brcmfmac/wcc/brcmfmac-wcc.ko; do
+	cp "$B/$m" "$O/modules/"
+	${CROSS}strip --strip-debug "$O/modules/$(basename "$m")"
+done
 
 # split the stock boot image (header v0 + Samsung dt_size)
 python3 - "$STOCK" "$O" <<'PY'
