@@ -1,0 +1,2 @@
+# dma-buf heaps for the camera (libcamera software ISP buffers)
+SUBSYSTEM=="dma_heap", GROUP="video", MODE="0660"

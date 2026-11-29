@@ -38,7 +38,7 @@ It boots the ARMtix root filesystem from the internal UFS (the USERDATA partitio
 | Audio | headphone jack playback works (ABOX with the vendor Calliope firmware, CS47L93 codec), 48 kHz; needs the firmware, see Rootfs notes. loudspeaker works too (MAX98506 on UAIF4, [notes](notes/loudspeaker.md)); earpiece, mics and jack detection not yet. USB audio devices work |
 | Suspend | suspend-to-idle (s2idle, `echo mem > /sys/power/state`): devices and the screen are off, the CPUs idle until the power key or the RTC alarm wakes the phone. No deep sleep yet (the SoC stays powered) |
 | Modem (Shannon CP) | boots, registers on LTE, mobile data works on `rmnet0` (~13 Mbit/s down on my test); AT commands on `/dev/umts_router`. Needs Samsung's `cbd` from the phone's VENDOR partition in a small chroot and the test tools in [`tools/modem`](tools/modem), see [notes/modem.md](notes/modem.md). No SMS/calls/ModemManager yet |
-| Cameras | not supported yet |
+| Cameras | front camera (S5K3H1, 8 MP) works: raw capture at 3264x2448 / 1632x1224, 30 fps, through the CSIS MIPI receiver's own DMA (no Samsung ISP); libcamera's software ISP makes it a normal camera (needs the small libcamera patch in [`tools/libcamera`](tools/libcamera)), see [notes/camera.md](notes/camera.md). Fixed focus for now (the lens motor is driven, but no autofocus algorithm); rear camera not supported (behind the 73C3 companion chip) |
 
 ## What's in the patches
 
@@ -55,6 +55,11 @@ It boots the ARMtix root filesystem from the internal UFS (the USERDATA partitio
   and VBUS, and as a sink reports the Rp current and the USB PD contract (it
   asks the firmware for the best PDO up to 15 W / 9 V, like the vendor
   kernel) as the `s2mm005-source` power supply for the charger
+- front camera: S2MPB02 camera PMIC LDOs (new `s2mpb02-regulator`), S5K3H1
+  sensor driver (new `s5k3h1`), and an Exynos8895 CSIS driver (new
+  `exynos8895-csis`): MIPI CSI-2 receiver, D-PHY and its write DMA for raw
+  Bayer frames, with the camera DVFS level set through the APM while
+  streaming
 - Shannon modem (new driver, `samsung-shannon`): CP power through the
   secure monitor, the AP↔CP mailbox, firmware loading with Samsung's `cbd`
   (same `umts_boot0` ioctls as the vendor driver), the SBD shared memory

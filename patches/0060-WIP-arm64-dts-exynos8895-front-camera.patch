@@ -1,0 +1,178 @@
+From df97324cd97d243ecbf81f54130156ae42235c1f Mon Sep 17 00:00:00 2001
+From: proshiv85-byte <proshiv85@gmail.com>
+Date: Sun, 29 Nov 2026 10:03:31 +0200
+Subject: [PATCH 60/60] WIP: arm64: dts: exynos8895: front camera
+
+Add the CSIS1 node (with the ACPM camera DVFS clocks) to the SoC dtsi.
+On dream2lte enable the S2MPB02 camera PMIC (hsi2c_25), the S5K3H1
+front sensor (hsi2c_27, MCLK1 26 MHz, reset gpc0-3) linked to CSIS1
+over 2 lanes, and its AK7372 focus VCM (hsi2c_28).
+
+Assisted-by: Claude Opus 5.5 (Anthropic)
+---
+ .../boot/dts/exynos/exynos8895-dream2lte.dts  | 115 ++++++++++++++++++
+ arch/arm64/boot/dts/exynos/exynos8895.dtsi    |  25 ++++
+ 2 files changed, 140 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts b/arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts
+index 0fc007a48..a62ec9110 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts
+@@ -391,6 +391,121 @@ otg_vbus: usb-otg-vbus {
+ 	};
+ };
+ 
++&csis1 {
++	status = "okay";
++};
++
++&csis1_in {
++	data-lanes = <1 2>;
++	remote-endpoint = <&front_cam_out>;
++};
++
++/* Camera PMIC */
++&usi10 {
++	samsung,mode = <USI_MODE_I2C>;
++
++	status = "okay";
++};
++
++&hsi2c_25 {
++	clock-frequency = <400000>;
++
++	status = "okay";
++
++	pmic@59 {
++		compatible = "samsung,s2mpb02";
++		reg = <0x59>;
++
++		regulators {
++			vt_vddd: ldo5 {
++				regulator-name = "vddd_1p05_vt";
++				regulator-min-microvolt = <1050000>;
++				regulator-max-microvolt = <1050000>;
++			};
++
++			vt_vddio: ldo6 {
++				regulator-name = "vddio_1p8_vt";
++				regulator-min-microvolt = <1800000>;
++				regulator-max-microvolt = <1800000>;
++			};
++
++			vt_vdda: ldo13 {
++				regulator-name = "vdda_2p8_vt";
++				regulator-min-microvolt = <2800000>;
++				regulator-max-microvolt = <2800000>;
++			};
++
++			vt_af: ldo16 {
++				regulator-name = "vdd_vtcam_af_2p8";
++				regulator-min-microvolt = <2800000>;
++				regulator-max-microvolt = <2800000>;
++			};
++		};
++	};
++};
++
++/* Front camera: sensor on hsi2c_27, actuator and EEPROM on hsi2c_28 */
++&usi11 {
++	samsung,mode = <USI_MODE_I2C0_1>;
++
++	status = "okay";
++};
++
++&hsi2c_27 {
++	clock-frequency = <400000>;
++
++	status = "okay";
++
++	camera@35 {
++		compatible = "samsung,s5k3h1";
++		reg = <0x35>;
++
++		clocks = <&cmu_top CLK_GOUT_CMU_CIS_CLK1>;
++		pinctrl-0 = <&cam_mclk1>;
++		pinctrl-names = "default";
++		reset-gpios = <&gpc0 3 GPIO_ACTIVE_LOW>;
++
++		afvdd-supply = <&vt_af>;
++		vdda-supply = <&vt_vdda>;
++		vddio-supply = <&vt_vddio>;
++		vddd-supply = <&vt_vddd>;
++
++		orientation = <0>;	/* front */
++		rotation = <270>;
++		lens-focus = <&front_vcm>;
++
++		port {
++			front_cam_out: endpoint {
++				data-lanes = <1 2>;
++				link-frequencies = /bits/ 64 <736650000 359650000>;
++				remote-endpoint = <&csis1_in>;
++			};
++		};
++	};
++};
++
++&hsi2c_28 {
++	clock-frequency = <400000>;
++
++	status = "okay";
++
++	front_vcm: lens@c {
++		compatible = "asahi-kasei,ak7372";
++		reg = <0x0c>;
++		vdd-supply = <&vt_af>;
++		vio-supply = <&vt_vddio>;
++	};
++};
++
++&pinctrl_peric1 {
++	cam_mclk1: cam-mclk1-pins {
++		samsung,pins = "gpk0-1";
++		samsung,pin-function = <2>;
++		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
++		samsung,pin-drv = <1>;
++	};
++};
++
+ &oscclk {
+ 	clock-frequency = <26000000>;
+ };
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895.dtsi b/arch/arm64/boot/dts/exynos/exynos8895.dtsi
+index 11d3b7da7..cebac3e73 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos8895.dtsi
+@@ -1885,6 +1885,31 @@ gpu: gpu@13900000 {
+ 			#cooling-cells = <2>;
+ 		};
+ 
++		csis1: csis@12cb0000 {
++			compatible = "samsung,exynos8895-csis1";
++			reg = <0x12cb0000 0x2000>,
++			      <0x12ce0000 0x100>,
++			      <0x12c21050 0x4>;
++			reg-names = "csis", "dma", "phy-reset";
++			interrupts = <GIC_SPI 266 IRQ_TYPE_LEVEL_HIGH>;
++			samsung,pmu-syscon = <&pmu_system_controller>;
++			/* Camera block DVFS (CAM bus, ISP) through the APM */
++			clocks = <&acpm_ipc EXYNOS8895_CLK_ACPM_DVFS_INTCAM>,
++				 <&acpm_ipc EXYNOS8895_CLK_ACPM_DVFS_CAM>;
++			clock-names = "intcam", "cam";
++			/*
++			 * The CAM power domain and its clocks are left on by the
++			 * bootloader (automatic clock gating), the SysMMU in
++			 * front of the CSIS DMA stays in bypass.
++			 */
++			status = "disabled";
++
++			port {
++				csis1_in: endpoint {
++				};
++			};
++		};
++
+ 		mfc: codec@13ce0000 {
+ 			compatible = "samsung,exynos8895-mfc";
+ 			reg = <0x13ce0000 0x10000>;

@@ -35,7 +35,7 @@ already works.
 | 14 | **Sensors** (accelerometer, gyro, light, proximity) | Auto-rotate, auto-brightness. | L–XL | They sit behind a sensor hub MCU with Samsung's own protocol. |
 | 15 | **NFC** | Low value on Linux. | M | Samsung S3NRN82; mainline `s3fwrn5` might cover it. |
 | 16 | **Modem**: ~~boot, LTE data~~, SMS, calls | Phone functions. | L–XL | **CP boots, LTE data on `rmnet0` works** ([notes](notes/modem.md)), AT commands work. Next: an own CP loader instead of Samsung's `cbd`, RFS file serving, ModemManager (AT tty) or a small RIL for SMS/calls, CP↔ABOX audio for voice. |
-| 17 | **Cameras, fingerprint, iris** | — | XL | Proprietary firmware/protocols or secure-world only. Probably not worth it. |
+| 17 | **Cameras**: ~~front~~, rear; fingerprint, iris | Photos, video calls. | XL | **Front camera works** (S5K3H1 raw through CSIS1 + DMA, libcamera software ISP; [notes](notes/camera.md)). Lens motor (AK7372) driven at a fixed position; next: an autofocus algorithm (libcamera's soft IPA has none) and EEPROM calibration; rear camera needs the 73C3 companion (firmware over SPI). Fingerprint and iris are secure-world only. |
 
 ## Known glitches
 

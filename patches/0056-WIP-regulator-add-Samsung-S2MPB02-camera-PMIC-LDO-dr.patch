@@ -1,0 +1,197 @@
+From 3686b5d7c0e6c3c7750c61b3ee3468a6b01a3e8e Mon Sep 17 00:00:00 2001
+From: proshiv85-byte <proshiv85@gmail.com>
+Date: Sun, 29 Nov 2026 10:03:31 +0200
+Subject: [PATCH 56/60] WIP: regulator: add Samsung S2MPB02 camera PMIC LDO
+ driver
+
+The S2MPB02 powers the camera modules of Exynos phones such as the
+Galaxy S8. Support its 18 LDOs (register layout from the Samsung vendor
+kernel): LDOn control at 0x1d + n, bit 7 enable, bits 6:0 voltage from
+600 mV in 12.5 mV (LDO1-5) or 25 mV (LDO6-18) steps. The bucks, the
+buck-boost and the flash LED part are not handled.
+
+Tested on the S8+ (dream2lte) with the front camera supplies.
+
+Assisted-by: Claude Opus 5.5 (Anthropic)
+---
+ drivers/regulator/Kconfig             |   9 ++
+ drivers/regulator/Makefile            |   1 +
+ drivers/regulator/s2mpb02-regulator.c | 137 ++++++++++++++++++++++++++
+ 3 files changed, 147 insertions(+)
+ create mode 100644 drivers/regulator/s2mpb02-regulator.c
+
+diff --git a/drivers/regulator/Kconfig b/drivers/regulator/Kconfig
+index af747d22e..0ed762123 100644
+--- a/drivers/regulator/Kconfig
++++ b/drivers/regulator/Kconfig
+@@ -1460,6 +1460,15 @@ config REGULATOR_S2MPA01
+ 	 This driver controls Samsung S2MPA01 voltage output regulator
+ 	 via I2C bus. S2MPA01 has 10 Bucks and 26 LDO outputs.
+ 
++config REGULATOR_S2MPB02
++	tristate "Samsung S2MPB02 camera PMIC regulators"
++	depends on I2C && OF
++	select REGMAP_I2C
++	help
++	  This driver supports the LDO regulators of the Samsung S2MPB02
++	  camera power management IC, found in Exynos based phones such as
++	  the Galaxy S8.
++
+ config REGULATOR_S2MPS11
+ 	tristate "Samsung S2MPS11/13/14/15/S2MPU02/05 voltage regulator"
+ 	depends on MFD_SEC_CORE || COMPILE_TEST
+diff --git a/drivers/regulator/Makefile b/drivers/regulator/Makefile
+index cf79b0150..4c4fcbbca 100644
+--- a/drivers/regulator/Makefile
++++ b/drivers/regulator/Makefile
+@@ -168,6 +168,7 @@ obj-$(CONFIG_REGULATOR_RTQ6752)	+= rtq6752-regulator.o
+ obj-$(CONFIG_REGULATOR_RTQ2208) += rtq2208-regulator.o
+ obj-$(CONFIG_REGULATOR_S2DOS05) += s2dos05-regulator.o
+ obj-$(CONFIG_REGULATOR_S2MPA01) += s2mpa01.o
++obj-$(CONFIG_REGULATOR_S2MPB02) += s2mpb02-regulator.o
+ obj-$(CONFIG_REGULATOR_S2MPS11) += s2mps11.o
+ obj-$(CONFIG_REGULATOR_S2MPS17) += s2mps17-regulator.o
+ obj-$(CONFIG_REGULATOR_S5M8767) += s5m8767.o
+diff --git a/drivers/regulator/s2mpb02-regulator.c b/drivers/regulator/s2mpb02-regulator.c
+new file mode 100644
+index 000000000..476f5569c
+--- /dev/null
++++ b/drivers/regulator/s2mpb02-regulator.c
+@@ -0,0 +1,137 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Samsung S2MPB02 camera PMIC: LDO regulators
++ *
++ * The S2MPB02 powers the camera modules of Exynos phones (Galaxy S8 and
++ * others). It has two bucks, a buck-boost, 18 LDOs and a flash LED driver;
++ * this driver handles the LDOs, which is what the camera sensors need.
++ *
++ * Register layout from the Samsung vendor kernel (s2mpb02-private.h).
++ */
++
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/regmap.h>
++#include <linux/regulator/driver.h>
++#include <linux/regulator/of_regulator.h>
++
++#define S2MPB02_REG_ID			0x00
++#define S2MPB02_REG_L1CTRL		0x1e	/* LDOn: 0x1d + n */
++#define S2MPB02_REG_MAX			0x4f
++
++#define S2MPB02_LDO_VSEL_MASK		0x7f
++#define S2MPB02_LDO_ENABLE_MASK		BIT(7)
++#define S2MPB02_LDO_MIN_UV		600000
++#define S2MPB02_LDO_STEP1_UV		12500	/* LDO1..5 */
++#define S2MPB02_LDO_STEP2_UV		25000	/* LDO6..18 */
++#define S2MPB02_LDO_ENABLE_TIME_US	180
++#define S2MPB02_NUM_LDOS		18
++
++static const struct regulator_ops s2mpb02_ldo_ops = {
++	.list_voltage		= regulator_list_voltage_linear,
++	.map_voltage		= regulator_map_voltage_linear,
++	.is_enabled		= regulator_is_enabled_regmap,
++	.enable			= regulator_enable_regmap,
++	.disable		= regulator_disable_regmap,
++	.get_voltage_sel	= regulator_get_voltage_sel_regmap,
++	.set_voltage_sel	= regulator_set_voltage_sel_regmap,
++	.set_voltage_time_sel	= regulator_set_voltage_time_sel,
++};
++
++#define S2MPB02_LDO(_n, _step) {					\
++	.name		= "ldo" #_n,					\
++	.of_match	= of_match_ptr("ldo" #_n),			\
++	.regulators_node = of_match_ptr("regulators"),			\
++	.id		= (_n) - 1,					\
++	.ops		= &s2mpb02_ldo_ops,				\
++	.type		= REGULATOR_VOLTAGE,				\
++	.owner		= THIS_MODULE,					\
++	.min_uV		= S2MPB02_LDO_MIN_UV,				\
++	.uV_step	= (_step),					\
++	.n_voltages	= S2MPB02_LDO_VSEL_MASK + 1,			\
++	.vsel_reg	= S2MPB02_REG_L1CTRL + (_n) - 1,		\
++	.vsel_mask	= S2MPB02_LDO_VSEL_MASK,			\
++	.enable_reg	= S2MPB02_REG_L1CTRL + (_n) - 1,		\
++	.enable_mask	= S2MPB02_LDO_ENABLE_MASK,			\
++	.enable_time	= S2MPB02_LDO_ENABLE_TIME_US,			\
++	.ramp_delay	= 12000,					\
++}
++
++static const struct regulator_desc s2mpb02_ldos[S2MPB02_NUM_LDOS] = {
++	S2MPB02_LDO(1, S2MPB02_LDO_STEP1_UV),
++	S2MPB02_LDO(2, S2MPB02_LDO_STEP1_UV),
++	S2MPB02_LDO(3, S2MPB02_LDO_STEP1_UV),
++	S2MPB02_LDO(4, S2MPB02_LDO_STEP1_UV),
++	S2MPB02_LDO(5, S2MPB02_LDO_STEP1_UV),
++	S2MPB02_LDO(6, S2MPB02_LDO_STEP2_UV),
++	S2MPB02_LDO(7, S2MPB02_LDO_STEP2_UV),
++	S2MPB02_LDO(8, S2MPB02_LDO_STEP2_UV),
++	S2MPB02_LDO(9, S2MPB02_LDO_STEP2_UV),
++	S2MPB02_LDO(10, S2MPB02_LDO_STEP2_UV),
++	S2MPB02_LDO(11, S2MPB02_LDO_STEP2_UV),
++	S2MPB02_LDO(12, S2MPB02_LDO_STEP2_UV),
++	S2MPB02_LDO(13, S2MPB02_LDO_STEP2_UV),
++	S2MPB02_LDO(14, S2MPB02_LDO_STEP2_UV),
++	S2MPB02_LDO(15, S2MPB02_LDO_STEP2_UV),
++	S2MPB02_LDO(16, S2MPB02_LDO_STEP2_UV),
++	S2MPB02_LDO(17, S2MPB02_LDO_STEP2_UV),
++	S2MPB02_LDO(18, S2MPB02_LDO_STEP2_UV),
++};
++
++static const struct regmap_config s2mpb02_regmap_config = {
++	.reg_bits = 8,
++	.val_bits = 8,
++	.max_register = S2MPB02_REG_MAX,
++};
++
++static int s2mpb02_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct regulator_config config = { };
++	struct regulator_dev *rdev;
++	struct regmap *regmap;
++	unsigned int id;
++	int i, ret;
++
++	regmap = devm_regmap_init_i2c(client, &s2mpb02_regmap_config);
++	if (IS_ERR(regmap))
++		return dev_err_probe(dev, PTR_ERR(regmap), "regmap init failed\n");
++
++	ret = regmap_read(regmap, S2MPB02_REG_ID, &id);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot read the chip ID\n");
++	dev_info(dev, "S2MPB02 rev 0x%02x\n", id);
++
++	config.dev = dev;
++	config.regmap = regmap;
++
++	for (i = 0; i < S2MPB02_NUM_LDOS; i++) {
++		rdev = devm_regulator_register(dev, &s2mpb02_ldos[i], &config);
++		if (IS_ERR(rdev))
++			return dev_err_probe(dev, PTR_ERR(rdev),
++					     "failed to register %s\n",
++					     s2mpb02_ldos[i].name);
++	}
++
++	return 0;
++}
++
++static const struct of_device_id s2mpb02_of_match[] = {
++	{ .compatible = "samsung,s2mpb02" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, s2mpb02_of_match);
++
++static struct i2c_driver s2mpb02_driver = {
++	.driver = {
++		.name = "s2mpb02-regulator",
++		.of_match_table = s2mpb02_of_match,
++		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
++	},
++	.probe = s2mpb02_probe,
++};
++module_i2c_driver(s2mpb02_driver);
++
++MODULE_DESCRIPTION("Samsung S2MPB02 camera PMIC regulator driver");
++MODULE_LICENSE("GPL");

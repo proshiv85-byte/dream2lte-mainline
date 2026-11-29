@@ -1,0 +1,71 @@
+From 08dfec015ca20f9b83bba92344ae0053c9ca53b4 Mon Sep 17 00:00:00 2001
+From: proshiv85-byte <proshiv85@gmail.com>
+Date: Sun, 29 Nov 2026 10:03:31 +0200
+Subject: [PATCH 58/60] WIP: media: i2c: ak7375: add AK7372 support
+
+The AK7372 focus VCM (front camera of the Galaxy S8) uses the AK7345
+register layout: 9-bit position in registers 0x00/0x01 and a mode
+register at 0x02, which reads 0x40 (standby) after reset. In standby the
+lens rests at an end stop and the image is out of focus, so power it up
+at a fixed position (300) that is sharp from about arm's length to room
+distance, for user space without autofocus.
+
+Assisted-by: Claude Opus 5.5 (Anthropic)
+---
+ drivers/media/i2c/ak7375.c | 22 +++++++++++++++++++++-
+ 1 file changed, 21 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/i2c/ak7375.c b/drivers/media/i2c/ak7375.c
+index 9a2432cea..f6933fa08 100644
+--- a/drivers/media/i2c/ak7375.c
++++ b/drivers/media/i2c/ak7375.c
+@@ -18,6 +18,8 @@ struct ak73xx_chipdef {
+ 	u8 mode_standby;
+ 	bool has_standby;	/* Some chips may not have standby mode */
+ 	u16 focus_pos_max;
++	/* Lens position at power up, for chips without autofocus in use */
++	u16 focus_default;
+ 	/*
+ 	 * This sets the minimum granularity for the focus positions.
+ 	 * A value of 1 gives maximum accuracy for a desired focus position
+@@ -51,6 +53,22 @@ static const struct ak73xx_chipdef ak7345_cdef = {
+ 	.power_delay_us	= 20000,
+ };
+ 
++static const struct ak73xx_chipdef ak7372_cdef = {
++	.reg_position	= 0x0,
++	.reg_cont	= 0x2,
++	.shift_pos	= 7,	/* 9 bits position values, need to << 7 */
++	.mode_active	= 0x0,
++	.mode_standby	= 0x40,
++	.has_standby	= true,
++	.focus_pos_max	= 511,
++	/* Galaxy S8 front camera: sharp from about arm's length to the room */
++	.focus_default	= 300,
++	.focus_steps	= 1,
++	.ctrl_steps	= 16,
++	.ctrl_delay_us	= 1000,
++	.power_delay_us	= 20000,
++};
++
+ static const struct ak73xx_chipdef ak7375_cdef = {
+ 	.reg_position	= 0x0,
+ 	.reg_cont	= 0x2,
+@@ -165,7 +183,8 @@ static int ak7375_init_controls(struct ak7375_device *dev_vcm)
+ 	v4l2_ctrl_handler_init(hdl, 1);
+ 
+ 	dev_vcm->focus = v4l2_ctrl_new_std(hdl, ops, V4L2_CID_FOCUS_ABSOLUTE,
+-		0, cdef->focus_pos_max, cdef->focus_steps, 0);
++		0, cdef->focus_pos_max, cdef->focus_steps,
++		cdef->focus_default);
+ 
+ 	if (hdl->error)
+ 		dev_err(dev_vcm->sd.dev, "%s fail error: 0x%x\n",
+@@ -330,6 +349,7 @@ static int __maybe_unused ak7375_vcm_resume(struct device *dev)
+ 
+ static const struct of_device_id ak7375_of_table[] = {
+ 	{ .compatible = "asahi-kasei,ak7345", .data = &ak7345_cdef, },
++	{ .compatible = "asahi-kasei,ak7372", .data = &ak7372_cdef, },
+ 	{ .compatible = "asahi-kasei,ak7375", .data = &ak7375_cdef, },
+ 	{ /* sentinel */ }
+ };
