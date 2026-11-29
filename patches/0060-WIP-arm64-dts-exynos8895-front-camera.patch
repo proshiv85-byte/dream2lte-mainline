@@ -1,4 +1,4 @@
-From df97324cd97d243ecbf81f54130156ae42235c1f Mon Sep 17 00:00:00 2001
+From 634f1fa1f88fd325262cf1290017b6bc3e9504e2 Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Sun, 29 Nov 2026 10:03:31 +0200
 Subject: [PATCH 60/60] WIP: arm64: dts: exynos8895: front camera
@@ -15,7 +15,7 @@ Assisted-by: Claude Opus 5.5 (Anthropic)
  2 files changed, 140 insertions(+)
 
 diff --git a/arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts b/arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts
-index 0fc007a48..a62ec9110 100644
+index 0fc007a48..a1fbe4ddd 100644
 --- a/arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts
 +++ b/arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts
 @@ -391,6 +391,121 @@ otg_vbus: usb-otg-vbus {
@@ -102,7 +102,7 @@ index 0fc007a48..a62ec9110 100644
 +		vddd-supply = <&vt_vddd>;
 +
 +		orientation = <0>;	/* front */
-+		rotation = <270>;
++		rotation = <90>;
 +		lens-focus = <&front_vcm>;
 +
 +		port {
