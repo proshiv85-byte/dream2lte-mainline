@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+# Send commands to shannond: shc "at AT+COPS?" "pdp up 1" ...
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect('/run/shannon.sock')
+for cmd in sys.argv[1:]:
+    s.sendall(cmd.encode() + b'\n')
+    buf = b''
+    while not buf.endswith(b'\n.\n'):
+        d = s.recv(65536)
+        if not d:
+            break
+        buf += d
+    print('>>', cmd)
+    print(buf[:-3].decode(errors='replace').strip())

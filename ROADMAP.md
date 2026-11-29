@@ -34,7 +34,8 @@ already works.
 | 13 | **Audio** | Speaker, earpiece, mics. | L | **Headphone and loudspeaker playback work** (ABOX + Calliope firmware, CS47L93 with FLL1 from MCLK1 = XCLKOUT 26 MHz). Loudspeaker: MAX98506 on UAIF4, pins gph3-0..3 (the vendor DT names the wrong ones), picked with the `Output` control: see [notes/loudspeaker.md](notes/loudspeaker.md). Next: earpiece (HPOUT3), mics and capture (WDMA), jack detection (needs the 32 kHz MCLK2), the ABOX ASRC for 44.1 kHz. |
 | 14 | **Sensors** (accelerometer, gyro, light, proximity) | Auto-rotate, auto-brightness. | L–XL | They sit behind a sensor hub MCU with Samsung's own protocol. |
 | 15 | **NFC** | Low value on Linux. | M | Samsung S3NRN82; mainline `s3fwrn5` might cover it. |
-| 16 | **Modem, cameras, fingerprint, iris** | — | XL | Proprietary firmware/protocols or secure-world only. Probably not worth it. |
+| 16 | **Modem**: ~~boot, LTE data~~, SMS, calls | Phone functions. | L–XL | **CP boots, LTE data on `rmnet0` works** ([notes](notes/modem.md)), AT commands work. Next: an own CP loader instead of Samsung's `cbd`, RFS file serving, ModemManager (AT tty) or a small RIL for SMS/calls, CP↔ABOX audio for voice. |
+| 17 | **Cameras, fingerprint, iris** | — | XL | Proprietary firmware/protocols or secure-world only. Probably not worth it. |
 
 ## Known glitches
 

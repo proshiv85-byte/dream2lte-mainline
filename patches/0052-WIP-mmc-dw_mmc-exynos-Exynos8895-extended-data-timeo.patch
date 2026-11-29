@@ -1,7 +1,7 @@
 From d4279b32a7cbe7995c3f18cfb5f538a105dd7409 Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Sun, 22 Nov 2026 09:52:10 +0200
-Subject: [PATCH 52/53] WIP: mmc: dw_mmc-exynos: Exynos8895 extended data
+Subject: [PATCH 52/55] WIP: mmc: dw_mmc-exynos: Exynos8895 extended data
  timeout
 
 The Exynos8895 controller has the extended TMOUT layout of ARTPEC-8

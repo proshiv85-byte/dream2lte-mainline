@@ -37,7 +37,8 @@ It boots the ARMtix root filesystem from the internal UFS (the USERDATA partitio
 | USB host (OTG) | works through the USB-C controller (S2MM005) with 5 V from the charger (up to 1.5 A). Devices without the CC resistor (cheap USB-C gadgets) aren't detected, also not by the Samsung kernel: `echo source > /sys/class/typec/port0/port_type` forces host mode, `dual` goes back (do that before plugging in a PC or charger) |
 | Audio | headphone jack playback works (ABOX with the vendor Calliope firmware, CS47L93 codec), 48 kHz; needs the firmware, see Rootfs notes. loudspeaker works too (MAX98506 on UAIF4, [notes](notes/loudspeaker.md)); earpiece, mics and jack detection not yet. USB audio devices work |
 | Suspend | suspend-to-idle (s2idle, `echo mem > /sys/power/state`): devices and the screen are off, the CPUs idle until the power key or the RTC alarm wakes the phone. No deep sleep yet (the SoC stays powered) |
-| Cameras, modem | not supported yet |
+| Modem (Shannon CP) | boots, registers on LTE, mobile data works on `rmnet0` (~13 Mbit/s down on my test); AT commands on `/dev/umts_router`. Needs Samsung's `cbd` from the phone's VENDOR partition in a small chroot and the test tools in [`tools/modem`](tools/modem), see [notes/modem.md](notes/modem.md). No SMS/calls/ModemManager yet |
+| Cameras | not supported yet |
 
 ## What's in the patches
 
@@ -54,6 +55,10 @@ It boots the ARMtix root filesystem from the internal UFS (the USERDATA partitio
   and VBUS, and as a sink reports the Rp current and the USB PD contract (it
   asks the firmware for the best PDO up to 15 W / 9 V, like the vendor
   kernel) as the `s2mm005-source` power supply for the charger
+- Shannon modem (new driver, `samsung-shannon`): CP power through the
+  secure monitor, the AP↔CP mailbox, firmware loading with Samsung's `cbd`
+  (same `umts_boot0` ioctls as the vendor driver), the SBD shared memory
+  rings, `umts_*` IPC/AT character devices and `rmnet` raw-IP interfaces
 - PMIC access: the APM firmware drives the SPEEDY bus to the PMIC itself
   (voltage changes), so PMIC registers are read and written through it
   (`i2c-exynos-acpm-pmic`), as on the vendor kernel. Accessing SPEEDY

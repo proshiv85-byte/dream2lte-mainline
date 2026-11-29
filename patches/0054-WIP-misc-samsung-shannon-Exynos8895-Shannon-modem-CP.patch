@@ -1,0 +1,2153 @@
+From 958758666553da4cce25c9b0011df03305b92575 Mon Sep 17 00:00:00 2001
+From: proshiv85-byte <proshiv85@gmail.com>
+Date: Sun, 29 Nov 2026 03:26:35 +0200
+Subject: [PATCH 54/55] WIP: misc: samsung-shannon: Exynos8895 Shannon modem
+ (CP) driver
+
+A driver for the Shannon modem CP of the Exynos8895, doing what Samsung's
+modem_v1 + mcu_ipc + pmu-cp vendor drivers do, with the same user space
+ABI so Samsung's cbd can load and boot the CP firmware:
+
+- CP power on/off/reset through the secure monitor (CP_CTRL read/write
+  SMC) and the PMU reset sequencer, the firmware signature check
+  (SECURITY_REQ), CP active / reset request interrupts
+- the AP<->CP mailbox (MCU_IPC), the boot handshake (INIT_START,
+  PIF_INIT_DONE, PHONE_START, INIT_END)
+- the SBD ring buffers in the shared IPC region with the vendor layout
+  (8 link channels), the legacy boot queue, and the zerocopy DL ring of
+  the packet data channel (the CP always uses that one as zerocopy)
+- /dev/umts_boot0 with the vendor ioctls, umts_ipc0/1 (Samsung IPC),
+  umts_rfs0, umts_router (AT), umts_csd, umts_dm0, umts_ramdump0, and
+  raw-IP netdevs rmnet0..7
+- debugfs shannon/rings, dump_rx module parameter
+
+Tested on the S8+ (dream2lte): the CP boots, registers on LTE, mobile
+data works on rmnet0 (~13 Mbit/s down). No crash handling or suspend
+support yet, and no DT binding document.
+
+Assisted-by: Claude Opus 5.5 (Anthropic)
+---
+ drivers/misc/Kconfig           |   11 +
+ drivers/misc/Makefile          |    1 +
+ drivers/misc/samsung-shannon.c | 2081 ++++++++++++++++++++++++++++++++
+ 3 files changed, 2093 insertions(+)
+ create mode 100644 drivers/misc/samsung-shannon.c
+
+diff --git a/drivers/misc/Kconfig b/drivers/misc/Kconfig
+index 7364931da..fd900af68 100644
+--- a/drivers/misc/Kconfig
++++ b/drivers/misc/Kconfig
+@@ -568,6 +568,17 @@ config MCHP_LAN966X_PCI
+ 	    - lan966x-miim (MDIO_MSCC_MIIM)
+ 	    - lan966x-switch (LAN966X_SWITCH)
+ 
++config SAMSUNG_SHANNON_MODEM
++	tristate "Samsung Shannon modem on Exynos (shared memory)"
++	depends on ARCH_EXYNOS || COMPILE_TEST
++	depends on ARM64 && NET && OF
++	select MFD_SYSCON
++	help
++	  Shared memory interface to the Samsung Shannon cellular modem
++	  (CP) of Exynos 8895 SoCs: CP power control, firmware loading and
++	  the IPC channels (umts_* character devices and rmnet network
++	  interfaces) as Samsung's vendor driver provides them.
++
+ source "drivers/misc/c2port/Kconfig"
+ source "drivers/misc/eeprom/Kconfig"
+ source "drivers/misc/cb710/Kconfig"
+diff --git a/drivers/misc/Makefile b/drivers/misc/Makefile
+index e8d8d5d88..54db3b397 100644
+--- a/drivers/misc/Makefile
++++ b/drivers/misc/Makefile
+@@ -71,3 +71,4 @@ obj-y				+= keba/
+ obj-y				+= amd-sbi/
+ obj-$(CONFIG_MISC_RP1)		+= rp1/
+ obj-$(CONFIG_INTEL_SSEI)	+= issei/
++obj-$(CONFIG_SAMSUNG_SHANNON_MODEM)	+= samsung-shannon.o
+diff --git a/drivers/misc/samsung-shannon.c b/drivers/misc/samsung-shannon.c
+new file mode 100644
+index 000000000..f2a15c601
+--- /dev/null
++++ b/drivers/misc/samsung-shannon.c
+@@ -0,0 +1,2081 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Samsung Shannon modem (CP) of the Exynos 8895, shared memory interface
++ *
++ * The CP runs from a carve-out of the AP's DRAM. Linux loads the firmware
++ * into it (from user space, through the "umts_boot0" ioctls that Samsung's
++ * cbd uses), asks the secure monitor to verify and start it, and then talks
++ * to it through "SBD" ring buffers in the IPC part of the carve-out and an
++ * interrupt/mailbox block (MCU_IPC).
++ *
++ * The register, memory and message layouts follow Samsung's modem_v1 and
++ * mcu_ipc drivers in the Galaxy S8 kernel; the user space interface
++ * (device names, ioctls, framing) is kept compatible with them.
++ */
++
++#include <linux/arm-smccc.h>
++#include <linux/bitfield.h>
++#include <linux/completion.h>
++#include <linux/debugfs.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/if_arp.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/kfifo.h>
++#include <linux/mfd/syscon.h>
++#include <linux/miscdevice.h>
++#include <linux/module.h>
++#include <linux/netdevice.h>
++#include <linux/of.h>
++#include <linux/of_reserved_mem.h>
++#include <linux/platform_device.h>
++#include <linux/poll.h>
++#include <linux/seq_file.h>
++#include <linux/regmap.h>
++#include <linux/skbuff.h>
++#include <linux/slab.h>
++#include <linux/uaccess.h>
++#include <linux/unaligned.h>
++
++/* MCU_IPC (mailbox) registers */
++#define MCU_IPC_MCUCTLR		0x00
++#define MCU_IPC_INTGR0		0x08
++#define MCU_IPC_INTCR0		0x0c
++#define MCU_IPC_INTMR0		0x10
++#define MCU_IPC_INTSR0		0x14
++#define MCU_IPC_INTGR1		0x1c
++#define MCU_IPC_INTCR1		0x20
++#define MCU_IPC_ISSR(n)		(0x80 + 4 * (n))
++#define MCU_IPC_NUM_MBOX	64
++
++/* mailbox slots */
++#define MBX_AP2CP_MSG		0
++#define MBX_CP2AP_MSG		1
++#define MBX_AP2CP_STATUS	2
++#define MBX_CP2AP_STATUS	3
++
++/* AP to CP interrupts */
++#define INT_AP2CP_MSG		0
++#define INT_AP2CP_WAKEUP	1
++
++/* CP to AP interrupts */
++#define IRQ_CP2AP_MSG		0
++#define IRQ_CP2AP_STATUS	2
++#define IRQ_CP2AP_ACTIVE	4
++#define IRQ_CP2AP_PERF_CPU	5
++#define IRQ_CP2AP_PERF_MIF	6
++#define IRQ_CP2AP_PERF_INT	7
++#define IRQ_CP2AP_WAKELOCK	8
++#define IRQ_CP2AP_RAT_MODE	9
++#define CP2AP_IRQS (BIT(IRQ_CP2AP_MSG) | BIT(IRQ_CP2AP_STATUS) |	\
++		    BIT(IRQ_CP2AP_ACTIVE) | BIT(IRQ_CP2AP_PERF_CPU) |	\
++		    BIT(IRQ_CP2AP_PERF_MIF) | BIT(IRQ_CP2AP_PERF_INT) |	\
++		    BIT(IRQ_CP2AP_WAKELOCK) | BIT(IRQ_CP2AP_RAT_MODE))
++
++/* fields of MBX_AP2CP_STATUS */
++#define AP_STATUS		GENMASK(4, 1)
++#define AP_PDA_ACTIVE		BIT(5)
++#define AP_SYS_REV		GENMASK(13, 6)
++#define AP_DS_DET		GENMASK(15, 14)
++#define AP_EXT_BACKTRACE	BIT(17)
++#define AP_DEVICE_TYPE		GENMASK(22, 18)
++
++/* fields of MBX_CP2AP_STATUS */
++#define CP_STATUS		GENMASK(4, 1)
++#define CP_LTE_ACTIVE		BIT(5)
++#define CP_WAKELOCK		BIT(6)
++#define CP_RAT_MODE		GENMASK(31, 26)
++
++/* the interrupt message word */
++#define MASK_INT_VALID		0x0080
++#define MASK_CMD_VALID		0x0040
++#define MASK_CMD_FIELD		0x003f
++#define MASK_SEND_DATA		0x0001
++
++#define CMD_INIT_START		0x01
++#define CMD_INIT_END		0x02
++#define CMD_REQ_TIME_SYNC	0x05
++#define CMD_KERNEL_PANIC	0x06
++#define CMD_CRASH_RESET		0x07
++#define CMD_PHONE_START		0x08
++#define CMD_CRASH_EXIT		0x09
++#define CMD_CP_DEEP_SLEEP	0x0a
++#define CMD_NV_REBUILDING	0x0b
++#define CMD_PIF_INIT_DONE	0x0d
++
++/* PMU */
++#define PMU_CP_CTRL_NS			0x0030
++#define PMU_CP_CTRL_S			0x0034
++#define PMU_CP_STAT			0x0038
++#define PMU_CENTRAL_SEQ_CP_CONFIG	0x0280
++#define PMU_CENTRAL_SEQ_CP_STATUS	0x0284
++#define PMU_RESET_SEQUENCER_STATUS	0x0504
++#define PMU_RESET_AHEAD_CP_SYS_PWR	0x1320
++#define PMU_CLEANY_BUS_CP_SYS_PWR	0x1324
++#define PMU_LOGIC_RESET_CP_SYS_PWR	0x1328
++#define PMU_TCXO_GATE_SYS_PWR		0x132c
++#define PMU_CP_DISABLE_ISO_SYS_PWR	0x1330
++#define PMU_RESET_ISO_SYS_PWR		0x1334
++#define PMU_CLEANY_BUS_CP_CONFIG	0x3920
++#define PMU_CLEANY_BUS_CP_STATUS	0x3924
++
++#define CENTRAL_SEQ_CP_STATE		GENMASK(23, 16)
++#define CLEANY_CP_STATES		GENMASK(17, 16)
++
++/* CP_CTRL_NS */
++#define CP_PWRON			BIT(1)
++#define CP_RESET_SET			BIT(2)
++#define CP_RESET_REQ_CLR		BIT(8)
++#define SWEEPER_BYPASS_DATA_EN		BIT(16)
++/* CP_CTRL_S */
++#define CP_START			BIT(3)
++
++/* the CP control registers are secure: the monitor reads/writes them */
++#define SMC_CP			0x82000700
++#define SMC_CP_READ_CTRL	3
++#define SMC_CP_WRITE_CTRL	4
++#define SMC_SSS_CLK		0x82001011
++#define CP_CTRL_S_SEL		0
++#define CP_CTRL_NS_SEL		1
++
++/* carve-out layout (modem-ss355ap-pdata.dtsi of the vendor kernel) */
++#define SHM_IPC_OFFSET		0x8000000
++#define SHM_IPC_SIZE		0x500000
++#define SHM_ZMB_OFFSET		0x8500000
++#define SHM_ZMB_SIZE		0xb00000
++
++/* the IPC region: legacy map and SBD */
++#define LEG_MAGIC		0x00
++#define LEG_ACCESS		0x04
++#define LEG_FMT_TX_HEAD		0x08
++#define LEG_RAW_TX_HEAD		0x18
++#define LEG_RAW_TX_TAIL		0x1c
++#define LEG_RAW_RX_HEAD		0x20
++#define LEG_RAW_RX_TAIL		0x24
++#define LEG_RAW_TX_BUFF		12288
++#define LEG_RAW_TX_SIZE		2084864
++#define LEG_RAW_RX_BUFF		(LEG_RAW_TX_BUFF + LEG_RAW_TX_SIZE)
++#define LEG_RAW_RX_SIZE		2097152
++#define MEM_IPC_MAGIC		0xaa
++#define MEM_BOOT_MAGIC		0x424f4f54
++
++#define SBD_DESC_RGN_OFFSET	SZ_2K
++#define SBD_DESC_RGN_SIZE	(SZ_64K - SZ_2K)
++#define SBD_BUFF_RGN_OFFSET	SZ_64K
++#define SBD_MAX_CHANNELS	32
++#define SHM_SRINFO_OFFSET	0x800
++#define SHM_SRINFO_SBD_OFFSET	0xf800
++#define SHM_SRINFO_SIZE		0x800
++#define SHM_BOOTLOG_BASE	0xc00
++#define SHM_BOOTLOG_SIZE	0x1ff
++
++#define ZMB_CELL_SIZE		(2048 + 512)
++#define ZMB_HEADROOM		64
++
++/* SIPC5 link layer header */
++#define SIPC5_START_MASK	0xf8
++#define SIPC5_PADDING_EXIST	0x04
++#define SIPC5_EXT_FIELD_EXIST	0x02
++#define SIPC5_EXT_FIELD_MASK	0x03
++#define SIPC5_MULTI_FRAME_CFG	0x03
++#define SIPC5_MIN_HDR		4
++#define SIPC5_HDR_CTL		5
++#define SIPC5_HDR_EXT		6
++
++#define SIPC_CH_PDP_0		10
++#define SIPC_CH_PDP_14		24
++#define QOS_HIPRIO		10
++#define QOS_NORMAL		11
++
++/* user space ABI of the vendor driver */
++#define IOCTL_MODEM_ON			_IO('o', 0x19)
++#define IOCTL_MODEM_OFF			_IO('o', 0x20)
++#define IOCTL_MODEM_RESET		_IO('o', 0x21)
++#define IOCTL_MODEM_BOOT_ON		_IO('o', 0x22)
++#define IOCTL_MODEM_BOOT_OFF		_IO('o', 0x23)
++#define IOCTL_MODEM_BOOT_DONE		_IO('o', 0x24)
++#define IOCTL_MODEM_STATUS		_IO('o', 0x27)
++#define IOCTL_MODEM_DL_START		_IO('o', 0x28)
++#define IOCTL_MODEM_FW_UPDATE		_IO('o', 0x29)
++#define IOCTL_MODEM_DUMP_START		_IO('o', 0x32)
++#define IOCTL_MODEM_FORCE_CRASH_EXIT	_IO('o', 0x34)
++#define IOCTL_MODEM_XMIT_BOOT		_IO('o', 0x40)
++#define IOCTL_MODEM_GET_SHMEM_SRINFO	_IO('o', 0x45)
++#define IOCTL_MODEM_SET_SHMEM_SRINFO	_IO('o', 0x46)
++#define IOCTL_MODEM_GET_CP_BOOTLOG	_IO('o', 0x47)
++#define IOCTL_MODEM_CLR_CP_BOOTLOG	_IO('o', 0x48)
++#define IOCTL_SECURITY_REQ		_IO('o', 0x53)
++#define IOCTL_MODEM_CRASH_REASON	_IO('o', 0x55)
++#define IOCTL_MODEM_AIRPLANE_MODE	_IO('o', 0x56)
++
++struct modem_firmware {
++	u64 binary;
++	u32 size;
++	u32 m_offset;
++	u32 b_offset;
++	u32 mode;
++	u32 len;
++} __packed;
++
++struct modem_sec_req {
++	u32 mode;
++	u32 size_boot;
++	u32 size_main;
++	u32 dummy;
++} __packed;
++
++enum modem_state {
++	STATE_OFFLINE,
++	STATE_CRASH_RESET,
++	STATE_CRASH_EXIT,
++	STATE_BOOTING,
++	STATE_ONLINE,
++	STATE_NV_REBUILDING,
++	STATE_LOADER_DONE,
++	STATE_SIM_ATTACH,
++	STATE_SIM_DETACH,
++	STATE_CRASH_WATCHDOG,
++};
++
++enum shn_format { SHN_FMT, SHN_RAW, SHN_RFS, SHN_MULTI_RAW, SHN_BOOT, SHN_DUMP };
++enum shn_io { SHN_IO_MISC, SHN_IO_NET, SHN_IO_NONE };
++
++struct shn_iod_desc {
++	const char *name;
++	u8 ch;
++	u8 format;
++	u8 io;
++	bool lnk_hdr;
++	bool zerocopy;
++	u16 ul_num, ul_size, dl_num, dl_size;
++};
++
++#define IOD(n, c, f, i, h, un, us, dn, ds) \
++	{ .name = n, .ch = c, .format = f, .io = i, .lnk_hdr = h, \
++	  .ul_num = un, .ul_size = us, .dl_num = dn, .dl_size = ds }
++
++/* the "iodevs" of the vendor DT, in the same order (it sets the link IDs) */
++static const struct shn_iod_desc shn_iods[] = {
++	IOD("umts_ipc0", 235, SHN_FMT, SHN_IO_MISC, true, 16, 4096, 32, 4096),
++	IOD("umts_ipc1", 236, SHN_FMT, SHN_IO_MISC, true, 16, 4096, 32, 4096),
++	IOD("umts_rfs0", 245, SHN_RFS, SHN_IO_MISC, true, 16, 2048, 512, 2048),
++	IOD("umts_csd", 1, SHN_RAW, SHN_IO_MISC, true, 32, 2048, 64, 2048),
++	IOD("umts_router", 25, SHN_RAW, SHN_IO_MISC, true, 16, 2048, 16, 2048),
++	IOD("umts_dm0", 28, SHN_RAW, SHN_IO_MISC, true, 16, 2048, 128, 2048),
++	IOD("rmnet0", 10, SHN_RAW, SHN_IO_NET, false, 0, 2048, 0, 2048),
++	IOD("rmnet1", 11, SHN_RAW, SHN_IO_NET, false, 0, 2048, 0, 2048),
++	IOD("rmnet2", 12, SHN_RAW, SHN_IO_NET, false, 0, 2048, 0, 2048),
++	IOD("rmnet3", 13, SHN_RAW, SHN_IO_NET, false, 0, 2048, 0, 2048),
++	IOD("rmnet4", 14, SHN_RAW, SHN_IO_NET, false, 0, 2048, 0, 2048),
++	IOD("rmnet5", 15, SHN_RAW, SHN_IO_NET, false, 0, 2048, 0, 2048),
++	IOD("rmnet6", 16, SHN_RAW, SHN_IO_NET, false, 0, 2048, 0, 2048),
++	IOD("rmnet7", 17, SHN_RAW, SHN_IO_NET, false, 0, 2048, 0, 2048),
++	IOD("multipdp_hiprio", 0, SHN_MULTI_RAW, SHN_IO_NONE, false,
++	    256, 2048, 256, 2048),
++	/* the CP always uses this DL ring as a zerocopy one */
++	{ .name = "multipdp", .ch = 0, .format = SHN_MULTI_RAW,
++	  .io = SHN_IO_NONE, .zerocopy = true,
++	  .ul_num = 512, .ul_size = 2048, .dl_num = 1024, .dl_size = 8 },
++	IOD("umts_boot0", 215, SHN_BOOT, SHN_IO_MISC, true, 0, 0, 0, 0),
++	IOD("umts_ramdump0", 225, SHN_DUMP, SHN_IO_MISC, true, 0, 0, 0, 0),
++};
++
++struct shannon;
++
++struct shn_iod {
++	const struct shn_iod_desc *desc;
++	struct shannon *shn;
++	struct miscdevice misc;
++	struct net_device *ndev;
++	struct sk_buff_head rxq;
++	struct sk_buff_head multi_q[128];
++	wait_queue_head_t wq;
++	atomic_t opened;
++	u8 info_id;
++};
++
++/* in shared memory, little endian */
++struct sbd_rb_desc {
++	__le16 ch;
++	__le16 reserved;
++	__le16 direction;
++	__le16 signaling;
++	__le32 sig_mask;
++	__le16 length;
++	__le16 id;
++	__le16 buff_size;
++	__le16 payload_offset;
++} __packed;
++
++struct sbd_rb_channel {
++	__le32 ul_rbd_offset;
++	__le32 ul_sbdv_offset;
++	__le32 dl_rbd_offset;
++	__le32 dl_sbdv_offset;
++} __packed;
++
++struct sbd_global_desc {
++	__le32 version;
++	__le32 num_channels;
++	__le32 rbps_offset;
++	struct sbd_rb_channel rb_ch[SBD_MAX_CHANNELS];
++	struct sbd_rb_desc rb_desc[SBD_MAX_CHANNELS][2];
++} __packed;
++
++enum { UL, DL };
++
++struct shn_rb {
++	u16 id, ch, dir, len, buff_size;
++	bool lnk_hdr, zerocopy;
++	u8 *buff_rgn;
++	__le16 *rp, *wp;
++	__le32 *addr_v, *size_v;
++	u16 pre_rp;			/* zerocopy DL: next filled slot */
++	struct sk_buff *more_skb;	/* frame spanning several slots */
++	unsigned int more_total;
++	spinlock_t lock;		/* UL writers */
++	struct shn_iod *iod;
++};
++
++struct shn_link {
++	u16 ch;
++	const struct shn_iod_desc *desc;
++	struct shn_rb rb[2];
++};
++
++struct shannon {
++	struct device *dev;
++	void __iomem *mbox;
++	struct regmap *pmu;
++	void *shm;			/* the whole carve-out */
++	phys_addr_t shm_phys;
++	size_t shm_size;
++	u8 *ipc;			/* IPC region */
++	u8 *zmb;
++	int irq_mbox, irq_cp_active, irq_cp_reset_req;
++	u32 hw_rev;
++
++	spinlock_t mbox_lock;		/* mailbox read-modify-write */
++	DECLARE_KFIFO(msgq, u16, 128);
++	spinlock_t msgq_lock;		/* msgq, pending_irqs */
++	u32 pending_irqs;
++
++	struct mutex lock;		/* boot ioctls */
++	enum modem_state state;
++	bool sbd_active;
++	bool ipc_up;			/* PHONE_START seen */
++	bool boot_done;			/* INIT_END sent */
++	bool aligned;
++	struct completion init_cmpl;
++
++	struct shn_iod iods[ARRAY_SIZE(shn_iods)];
++	struct shn_iod *ch2iod[256];
++	struct shn_link links[SBD_MAX_CHANNELS];
++	u8 ch2link[256];
++	unsigned int num_links;
++	struct sbd_global_desc *g_desc;
++	unsigned int desc_alloc, buff_alloc;
++	struct dentry *debugfs;
++};
++
++static const char *const state_names[] = {
++	"OFFLINE", "CRASH_RESET", "CRASH_EXIT", "BOOTING", "ONLINE",
++	"NV_REBUILDING", "LOADER_DONE", "SIM_ATTACH", "SIM_DETACH",
++	"CRASH_WATCHDOG",
++};
++
++static int dump_rx;
++module_param(dump_rx, int, 0644);
++MODULE_PARM_DESC(dump_rx, "hex dump this many DL packets");
++
++static bool sipc5_ipc_ch(u8 ch)
++{
++	return ch > 0 && (ch < 215 || ch > 234);
++}
++
++static bool sipc_ps_ch(u8 ch)
++{
++	return ch >= SIPC_CH_PDP_0 && ch <= SIPC_CH_PDP_14;
++}
++
++static bool sipc5_fmt_ch(u8 ch)
++{
++	return ch >= 235 && ch <= 244;
++}
++
++static bool sipc5_rfs_ch(u8 ch)
++{
++	return ch >= 245 && ch <= 254;
++}
++
++static unsigned int sipc5_hdr_len(const u8 *frm)
++{
++	if (frm[0] & SIPC5_EXT_FIELD_EXIST)
++		return (frm[0] & SIPC5_EXT_FIELD_MASK) == SIPC5_MULTI_FRAME_CFG ?
++			SIPC5_HDR_CTL : SIPC5_HDR_EXT;
++	return SIPC5_MIN_HDR;
++}
++
++static unsigned int sipc5_frame_len(const u8 *frm)
++{
++	if ((frm[0] & SIPC5_EXT_FIELD_MASK) == 0x02)
++		return get_unaligned_le32(frm + 2);
++	return get_unaligned_le16(frm + 2);
++}
++
++static unsigned int sipc5_pad(unsigned int len)
++{
++	return (8 - (len & 7)) & 7;
++}
++
++static unsigned int circ_space(unsigned int qsize, unsigned int in,
++			       unsigned int out)
++{
++	return in < out ? out - in - 1 : qsize + out - in - 1;
++}
++
++static unsigned int circ_usage(unsigned int qsize, unsigned int in,
++			       unsigned int out)
++{
++	return in >= out ? in - out : qsize - out + in;
++}
++
++/* ---------------------------------------------------------------- mailbox */
++
++static u32 mbox_get(struct shannon *shn, unsigned int n)
++{
++	return readl(shn->mbox + MCU_IPC_ISSR(n));
++}
++
++static void mbox_set(struct shannon *shn, unsigned int n, u32 val)
++{
++	writel(val, shn->mbox + MCU_IPC_ISSR(n));
++}
++
++static void mbox_update(struct shannon *shn, unsigned int n, u32 mask, u32 val)
++{
++	unsigned long flags;
++	u32 v;
++
++	spin_lock_irqsave(&shn->mbox_lock, flags);
++	v = mbox_get(shn, n);
++	v = (v & ~mask) | (val & mask);
++	mbox_set(shn, n, v);
++	spin_unlock_irqrestore(&shn->mbox_lock, flags);
++}
++
++static void mbox_int(struct shannon *shn, unsigned int n)
++{
++	writel(BIT(n), shn->mbox + MCU_IPC_INTGR1);
++}
++
++static void mbox_hw_init(struct shannon *shn)
++{
++	writel(0xffff, shn->mbox + MCU_IPC_INTCR1);
++	writel(CP2AP_IRQS << 16, shn->mbox + MCU_IPC_INTCR0);
++	writel(readl(shn->mbox + MCU_IPC_INTMR0) & ~(CP2AP_IRQS << 16),
++	       shn->mbox + MCU_IPC_INTMR0);
++}
++
++static void mbox_sw_reset(struct shannon *shn)
++{
++	writel(readl(shn->mbox + MCU_IPC_MCUCTLR) | BIT(0),
++	       shn->mbox + MCU_IPC_MCUCTLR);
++	udelay(5);
++	mbox_hw_init(shn);
++}
++
++static void send_ipc_irq(struct shannon *shn, u16 val)
++{
++	mbox_set(shn, MBX_AP2CP_MSG, val);
++	mbox_int(shn, INT_AP2CP_MSG);
++}
++
++static void send_cmd(struct shannon *shn, u16 cmd)
++{
++	send_ipc_irq(shn, cmd | MASK_CMD_VALID | MASK_INT_VALID);
++}
++
++static unsigned int cp_status(struct shannon *shn)
++{
++	return FIELD_GET(CP_STATUS, mbox_get(shn, MBX_CP2AP_STATUS));
++}
++
++/* -------------------------------------------------------- CP power (PMU) */
++
++static unsigned long shn_smc(unsigned long a0, unsigned long a1,
++			     unsigned long a2, unsigned long a3)
++{
++	struct arm_smccc_res res;
++
++	arm_smccc_smc(a0, a1, a2, a3, 0, 0, 0, 0, &res);
++	return res.a0;
++}
++
++static int cp_ctrl_read(struct shannon *shn, int sel, u32 *val)
++{
++	u32 lo, hi;
++
++	lo = shn_smc(SMC_CP, SMC_CP_READ_CTRL, 0, sel);
++	hi = shn_smc(SMC_CP, SMC_CP_READ_CTRL, 1, sel);
++	if ((lo & 0xffff) || (hi & 0xffff)) {
++		dev_err(shn->dev, "CP_CTRL read failed: %#x %#x\n", lo, hi);
++		return -EIO;
++	}
++	*val = (hi & 0xffff0000) | (lo >> 16);
++	return 0;
++}
++
++static int cp_ctrl_write(struct shannon *shn, int sel, u32 val)
++{
++	unsigned long ret = shn_smc(SMC_CP, SMC_CP_WRITE_CTRL, val, sel);
++
++	if (ret) {
++		dev_err(shn->dev, "CP_CTRL write %#x failed: %lu\n", val, ret);
++		return -EIO;
++	}
++	return 0;
++}
++
++static int cp_ctrl_update(struct shannon *shn, int sel, u32 clr, u32 set)
++{
++	u32 v;
++	int ret;
++
++	ret = cp_ctrl_read(shn, sel, &v);
++	if (ret)
++		return ret;
++	ret = cp_ctrl_write(shn, sel, (v & ~clr) | set);
++	cp_ctrl_read(shn, sel, &v);
++	dev_dbg(shn->dev, "CP_CTRL_%s = %#x\n", sel ? "NS" : "S", v);
++	return ret;
++}
++
++static void cp_print_status(struct shannon *shn)
++{
++	u32 ns = 0, s = 0, stat, seq, cseq, rseq, cleany;
++
++	cp_ctrl_read(shn, CP_CTRL_NS_SEL, &ns);
++	cp_ctrl_read(shn, CP_CTRL_S_SEL, &s);
++	regmap_read(shn->pmu, PMU_CP_STAT, &stat);
++	regmap_read(shn->pmu, PMU_CENTRAL_SEQ_CP_CONFIG, &seq);
++	regmap_read(shn->pmu, PMU_CENTRAL_SEQ_CP_STATUS, &cseq);
++	regmap_read(shn->pmu, PMU_RESET_SEQUENCER_STATUS, &rseq);
++	regmap_read(shn->pmu, PMU_CLEANY_BUS_CP_STATUS, &cleany);
++	dev_info(shn->dev,
++		 "CP_CTRL_NS %#x CP_CTRL_S %#x CP_STAT %#x SEQ_CFG %#x SEQ_STAT %#x RST_SEQ %#x CLEANY %#x\n",
++		 ns, s, stat, seq, cseq, rseq, cleany);
++}
++
++static void cp_powerdown_conf(struct shannon *shn)
++{
++	mdelay(10);
++	regmap_write(shn->pmu, PMU_CENTRAL_SEQ_CP_CONFIG, 0);
++	regmap_write(shn->pmu, PMU_RESET_AHEAD_CP_SYS_PWR, 0);
++	regmap_write(shn->pmu, PMU_CLEANY_BUS_CP_SYS_PWR, 1);
++	regmap_write(shn->pmu, PMU_LOGIC_RESET_CP_SYS_PWR, 0);
++	regmap_write(shn->pmu, PMU_TCXO_GATE_SYS_PWR, 0);
++	regmap_write(shn->pmu, PMU_CP_DISABLE_ISO_SYS_PWR, 1);
++	regmap_write(shn->pmu, PMU_RESET_ISO_SYS_PWR, 0);
++}
++
++static void cp_prepare_sweeper(struct shannon *shn)
++{
++	u32 v;
++
++	regmap_write(shn->pmu, PMU_CLEANY_BUS_CP_CONFIG, 0);
++	fsleep(3000);
++	regmap_read(shn->pmu, PMU_CLEANY_BUS_CP_STATUS, &v);
++	if (FIELD_GET(CLEANY_CP_STATES, v) == 1)
++		dev_warn(shn->dev, "CLEANY_CP_STATES still 1\n");
++}
++
++static int cp_restore_sweeper(struct shannon *shn)
++{
++	u32 v;
++
++	fsleep(2000);
++	regmap_read(shn->pmu, PMU_CLEANY_BUS_CP_STATUS, &v);
++	if (FIELD_GET(CLEANY_CP_STATES, v) != 3) {
++		dev_err(shn->dev, "CLEANY_CP_STATES %lu, not 3\n",
++			FIELD_GET(CLEANY_CP_STATES, v));
++		cp_print_status(shn);
++		return -EIO;
++	}
++	regmap_write(shn->pmu, PMU_CLEANY_BUS_CP_CONFIG, 1);
++	return cp_ctrl_update(shn, CP_CTRL_NS_SEL, SWEEPER_BYPASS_DATA_EN, 0);
++}
++
++static int cp_wait_central_seq(struct shannon *shn, u32 state)
++{
++	u32 v;
++	int ret;
++
++	ret = regmap_read_poll_timeout(shn->pmu, PMU_CENTRAL_SEQ_CP_STATUS, v,
++				       FIELD_GET(CENTRAL_SEQ_CP_STATE, v) == state,
++				       100, 20000);
++	if (ret) {
++		dev_err(shn->dev, "CENTRAL_SEQ_CP_STATUS %#lx, not %#x\n",
++			FIELD_GET(CENTRAL_SEQ_CP_STATE, v), state);
++		cp_print_status(shn);
++	}
++	return ret;
++}
++
++static int cp_get_power_status(struct shannon *shn)
++{
++	u32 seq, ns;
++
++	regmap_read(shn->pmu, PMU_RESET_SEQUENCER_STATUS, &seq);
++	if (cp_ctrl_read(shn, CP_CTRL_NS_SEL, &ns))
++		return -EIO;
++	if ((seq & 7) == 5)
++		return !!(ns & CP_PWRON);
++	cp_ctrl_write(shn, CP_CTRL_NS_SEL, ns & ~CP_PWRON);
++	return 0;
++}
++
++static int cp_power_on(struct shannon *shn)
++{
++	u32 ns, v;
++	int ret;
++
++	ret = cp_ctrl_read(shn, CP_CTRL_NS_SEL, &ns);
++	if (ret)
++		return ret;
++	if (!(ns & CP_PWRON)) {
++		ret = cp_ctrl_write(shn, CP_CTRL_NS_SEL, ns | CP_PWRON);
++		if (ret)
++			return ret;
++	}
++	ret = cp_ctrl_update(shn, CP_CTRL_S_SEL, 0, CP_START);
++	if (ret)
++		return ret;
++	ret = regmap_read_poll_timeout(shn->pmu, PMU_RESET_SEQUENCER_STATUS, v,
++				       (v & 7) == 5, 100, 20000);
++	if (ret) {
++		dev_err(shn->dev, "CP power on failed\n");
++		cp_print_status(shn);
++	}
++	return ret;
++}
++
++static int cp_power_off(struct shannon *shn)
++{
++	cp_prepare_sweeper(shn);
++	cp_powerdown_conf(shn);
++	return cp_ctrl_update(shn, CP_CTRL_NS_SEL, CP_PWRON, 0);
++}
++
++static int cp_reset(struct shannon *shn)
++{
++	int ret;
++
++	cp_prepare_sweeper(shn);
++	cp_powerdown_conf(shn);
++	ret = cp_ctrl_update(shn, CP_CTRL_NS_SEL, 0, CP_RESET_SET | CP_PWRON);
++	if (ret)
++		return ret;
++	return cp_wait_central_seq(shn, 0x80);
++}
++
++static int cp_release(struct shannon *shn)
++{
++	u32 v;
++	int ret;
++
++	ret = cp_ctrl_update(shn, CP_CTRL_NS_SEL, 0, SWEEPER_BYPASS_DATA_EN);
++	if (ret)
++		return ret;
++	regmap_read(shn->pmu, PMU_CENTRAL_SEQ_CP_STATUS, &v);
++	if (FIELD_GET(CENTRAL_SEQ_CP_STATE, v) != 0x80) {
++		dev_warn(shn->dev, "CP not in reset, not releasing it\n");
++		return 0;
++	}
++	ret = cp_ctrl_update(shn, CP_CTRL_S_SEL, 0, CP_START);
++	if (ret)
++		return ret;
++	ret = cp_wait_central_seq(shn, 0);
++	if (ret)
++		return ret;
++	return cp_restore_sweeper(shn);
++}
++
++/* ------------------------------------------------------------ state, cmds */
++
++static void shn_wake_all(struct shannon *shn)
++{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(shn->iods); i++)
++		wake_up(&shn->iods[i].wq);
++}
++
++static void shn_set_state(struct shannon *shn, enum modem_state state)
++{
++	struct shn_iod *iod;
++	int i;
++
++	if (shn->state == state)
++		return;
++	dev_info(shn->dev, "state %s -> %s\n", state_names[shn->state],
++		 state_names[state]);
++	shn->state = state;
++
++	for (i = 0; i < ARRAY_SIZE(shn->iods); i++) {
++		iod = &shn->iods[i];
++		if (!iod->ndev)
++			continue;
++		if (state == STATE_ONLINE)
++			netif_carrier_on(iod->ndev);
++		else
++			netif_carrier_off(iod->ndev);
++	}
++	shn_wake_all(shn);
++}
++
++static bool rild_ready(struct shannon *shn)
++{
++	return shn->ch2iod[235] && atomic_read(&shn->ch2iod[235]->opened) &&
++	       shn->ch2iod[245] && atomic_read(&shn->ch2iod[245]->opened);
++}
++
++static void legacy_reset(struct shannon *shn)
++{
++	int i;
++
++	for (i = 0; i < 8; i++)
++		writel(0, shn->ipc + LEG_FMT_TX_HEAD + 4 * i);
++}
++
++static void sbd_init(struct shannon *shn);
++
++static void cmd_handler(struct shannon *shn, u16 cmd)
++{
++	switch (cmd) {
++	case CMD_INIT_START:
++		dev_info(shn->dev, "CP: INIT_START\n");
++		sbd_init(shn);
++		shn->aligned = false;
++		shn->sbd_active = true;
++		send_cmd(shn, CMD_PIF_INIT_DONE);
++		break;
++	case CMD_PHONE_START:
++		if (shn->ipc_up)
++			dev_dbg(shn->dev, "CP: PHONE_START\n");
++		else
++			dev_info(shn->dev, "CP: PHONE_START\n");
++		if (!shn->ipc_up) {
++			writel(0, shn->ipc + LEG_ACCESS);
++			writel(0, shn->ipc + LEG_MAGIC);
++			legacy_reset(shn);
++			writel(MEM_IPC_MAGIC, shn->ipc + LEG_MAGIC);
++			writel(1, shn->ipc + LEG_ACCESS);
++			shn->ipc_up = true;
++			complete_all(&shn->init_cmpl);
++		}
++		if (rild_ready(shn)) {
++			dev_info(shn->dev, "INIT_END -> CP\n");
++			send_cmd(shn, CMD_INIT_END);
++			shn->boot_done = true;
++		}
++		break;
++	case CMD_CRASH_RESET:
++		dev_err(shn->dev, "CP: CRASH_RESET\n");
++		shn->ipc_up = false;
++		shn_set_state(shn, STATE_CRASH_RESET);
++		break;
++	case CMD_CRASH_EXIT:
++		dev_err(shn->dev, "CP: CRASH_EXIT\n");
++		shn->ipc_up = false;
++		shn_set_state(shn, STATE_CRASH_EXIT);
++		break;
++	case CMD_NV_REBUILDING:
++		dev_warn(shn->dev, "CP: NV_REBUILDING\n");
++		shn_set_state(shn, STATE_NV_REBUILDING);
++		break;
++	default:
++		dev_info(shn->dev, "CP: command %#x\n", cmd);
++		break;
++	}
++}
++
++/* --------------------------------------------------------------- SBD */
++
++static void *desc_alloc(struct shannon *shn, size_t size)
++{
++	void *p = shn->ipc + shn->desc_alloc;
++
++	shn->desc_alloc += size;
++	return p;
++}
++
++static u32 ipc_off(struct shannon *shn, void *p)
++{
++	return (u8 *)p - shn->ipc;
++}
++
++static void sbd_setup_rb(struct shannon *shn, struct shn_link *l, int dir,
++			 unsigned int id, __le16 *rbps)
++{
++	struct shn_rb *rb = &l->rb[dir];
++	const struct shn_iod_desc *d = l->desc;
++	struct sbd_rb_desc *rd = &shn->g_desc->rb_desc[id][dir];
++	unsigned int i;
++
++	rb->id = id;
++	rb->ch = l->ch;
++	rb->dir = dir;
++	rb->len = dir == UL ? d->ul_num : d->dl_num;
++	rb->buff_size = dir == UL ? d->ul_size : d->dl_size;
++	rb->lnk_hdr = d->lnk_hdr;
++	rb->zerocopy = d->zerocopy && dir == DL;
++	rb->iod = shn->ch2iod[rb->ch];
++
++	rb->buff_rgn = shn->ipc + shn->buff_alloc;
++	shn->buff_alloc += rb->len * rb->buff_size;
++
++	rb->rp = &rbps[(dir * 2 + 0) * shn->num_links + id];
++	rb->wp = &rbps[(dir * 2 + 1) * shn->num_links + id];
++
++	rb->addr_v = desc_alloc(shn, rb->len * 4);
++	rb->size_v = desc_alloc(shn, rb->len * 4);
++	for (i = 0; i < rb->len; i++) {
++		rb->addr_v[i] = cpu_to_le32(ipc_off(shn, rb->buff_rgn +
++						    i * rb->buff_size));
++		rb->size_v[i] = 0;
++	}
++
++	rd->ch = cpu_to_le16(rb->ch);
++	rd->direction = cpu_to_le16(dir);
++	rd->signaling = cpu_to_le16(1);
++	rd->sig_mask = cpu_to_le32(MASK_INT_VALID | MASK_SEND_DATA);
++	rd->length = cpu_to_le16(rb->len);
++	rd->id = cpu_to_le16(id);
++	rd->buff_size = cpu_to_le16(rb->buff_size);
++	rd->payload_offset = 0;
++
++	if (dir == UL) {
++		shn->g_desc->rb_ch[id].ul_rbd_offset = cpu_to_le32(ipc_off(shn, rd));
++		shn->g_desc->rb_ch[id].ul_sbdv_offset =
++			cpu_to_le32(ipc_off(shn, rb->addr_v));
++	} else {
++		shn->g_desc->rb_ch[id].dl_rbd_offset = cpu_to_le32(ipc_off(shn, rd));
++		shn->g_desc->rb_ch[id].dl_sbdv_offset =
++			cpu_to_le32(ipc_off(shn, rb->addr_v));
++	}
++	kfree_skb(rb->more_skb);
++	rb->more_skb = NULL;
++	rb->pre_rp = 0;
++}
++
++/* zerocopy DL ring: slot i always carries ZMB cell i */
++static void zc_post(struct shannon *shn, struct shn_rb *rb)
++{
++	unsigned int in = le16_to_cpu(READ_ONCE(*rb->rp));
++	u64 off;
++
++	while (circ_space(rb->len, in, rb->pre_rp) > 0) {
++		off = SHM_IPC_SIZE + in * ZMB_CELL_SIZE + ZMB_HEADROOM;
++		memcpy(rb->buff_rgn + in * rb->buff_size, &off, sizeof(off));
++		in = (in + 1) % rb->len;
++	}
++	dma_wmb();
++	WRITE_ONCE(*rb->rp, cpu_to_le16(in));
++}
++
++static void sbd_init(struct shannon *shn)
++{
++	__le16 *rbps;
++	unsigned int i;
++
++	memset(shn->ipc + SBD_DESC_RGN_OFFSET, 0, SBD_DESC_RGN_SIZE);
++	shn->desc_alloc = SBD_DESC_RGN_OFFSET;
++	shn->buff_alloc = SBD_BUFF_RGN_OFFSET;
++
++	shn->g_desc = desc_alloc(shn, sizeof(*shn->g_desc));
++	rbps = desc_alloc(shn, sizeof(u16) * 4 * shn->num_links);
++	shn->g_desc->version = cpu_to_le32(1);
++	shn->g_desc->num_channels = cpu_to_le32(shn->num_links);
++	shn->g_desc->rbps_offset = cpu_to_le32(ipc_off(shn, rbps));
++
++	for (i = 0; i < shn->num_links; i++) {
++		sbd_setup_rb(shn, &shn->links[i], UL, i, rbps);
++		sbd_setup_rb(shn, &shn->links[i], DL, i, rbps);
++	}
++	if (shn->buff_alloc > SHM_IPC_SIZE)
++		dev_err(shn->dev, "SBD buffers overflow the IPC region\n");
++
++	for (i = 0; i < shn->num_links; i++)
++		if (shn->links[i].rb[DL].zerocopy)
++			zc_post(shn, &shn->links[i].rb[DL]);
++	dma_wmb();
++	dev_info(shn->dev, "SBD: %u channels, desc %u bytes, buffers %u bytes\n",
++		 shn->num_links, shn->desc_alloc, shn->buff_alloc);
++}
++
++static int sbd_tx(struct shannon *shn, struct shn_rb *rb, const void *data,
++		  unsigned int len, u8 ps_ch)
++{
++	unsigned long flags;
++	unsigned int in, out;
++
++	if (len > rb->buff_size)
++		return -EMSGSIZE;
++
++	spin_lock_irqsave(&rb->lock, flags);
++	in = le16_to_cpu(READ_ONCE(*rb->wp));
++	out = le16_to_cpu(READ_ONCE(*rb->rp));
++	if (in >= rb->len || out >= rb->len) {
++		spin_unlock_irqrestore(&rb->lock, flags);
++		dev_err_ratelimited(shn->dev, "UL ring %u dirty: %u %u\n",
++				    rb->id, in, out);
++		return -EIO;
++	}
++	if (!circ_space(rb->len, in, out)) {
++		spin_unlock_irqrestore(&rb->lock, flags);
++		return -ENOSPC;
++	}
++	memcpy(rb->buff_rgn + in * rb->buff_size, data, len);
++	rb->size_v[in] = cpu_to_le32(len | (ps_ch << 16));
++	dma_wmb();
++	WRITE_ONCE(*rb->wp, cpu_to_le16((in + 1) % rb->len));
++	spin_unlock_irqrestore(&rb->lock, flags);
++
++	send_ipc_irq(shn, MASK_INT_VALID | MASK_SEND_DATA);
++	return len;
++}
++
++/* ------------------------------------------------------------ RX demux */
++
++static void iod_queue(struct shn_iod *iod, struct sk_buff *skb)
++{
++	if (skb_queue_len(&iod->rxq) > 2048) {
++		dev_warn_ratelimited(iod->shn->dev, "%s: RX queue full\n",
++				     iod->desc->name);
++		kfree_skb(skb);
++		return;
++	}
++	skb_queue_tail(&iod->rxq, skb);
++	wake_up(&iod->wq);
++}
++
++static void rx_net(struct shannon *shn, u8 ch, const u8 *data,
++		   unsigned int len)
++{
++	struct shn_iod *iod = shn->ch2iod[ch];
++	struct net_device *ndev;
++	struct sk_buff *skb;
++
++	if (!iod || !iod->ndev) {
++		dev_warn_ratelimited(shn->dev, "DL packet for channel %u\n", ch);
++		return;
++	}
++	ndev = iod->ndev;
++	if (dump_rx > 0) {
++		dump_rx--;
++		dev_info(shn->dev, "DL ch %u len %u\n", ch, len);
++		print_hex_dump(KERN_INFO, "DL: ", DUMP_PREFIX_OFFSET, 16, 1,
++			       data, min(len, 64u), false);
++	}
++	if (!(ndev->flags & IFF_UP) || !len)
++		return;
++	skb = netdev_alloc_skb(ndev, len);
++	if (!skb) {
++		ndev->stats.rx_dropped++;
++		return;
++	}
++	skb_put_data(skb, data, len);
++	switch (data[0] >> 4) {
++	case 4:
++		skb->protocol = htons(ETH_P_IP);
++		break;
++	case 6:
++		skb->protocol = htons(ETH_P_IPV6);
++		break;
++	default:
++		ndev->stats.rx_errors++;
++		kfree_skb(skb);
++		return;
++	}
++	skb_reset_mac_header(skb);
++	skb_reset_network_header(skb);
++	ndev->stats.rx_packets++;
++	ndev->stats.rx_bytes += len;
++	netif_rx(skb);
++}
++
++/* a complete link frame (with its SIPC5 header) for a misc channel */
++static void rx_frame(struct shannon *shn, struct sk_buff *skb, u8 ch)
++{
++	struct shn_iod *iod = shn->ch2iod[ch];
++	unsigned int hlen;
++	u8 cfg, ctrl;
++
++	if (!iod || iod->desc->io != SHN_IO_MISC) {
++		dev_warn_ratelimited(shn->dev, "frame for channel %u\n", ch);
++		goto drop;
++	}
++	if (!atomic_read(&iod->opened)) {
++		dev_dbg(shn->dev, "%s not open, frame dropped\n", iod->desc->name);
++		goto drop;
++	}
++	if (!iod->desc->lnk_hdr) {
++		iod_queue(iod, skb);
++		return;
++	}
++	if (skb->len < SIPC5_MIN_HDR || (skb->data[0] & SIPC5_START_MASK) !=
++	    SIPC5_START_MASK) {
++		dev_err_ratelimited(shn->dev, "%s: bad frame %*ph\n",
++				    iod->desc->name, min(skb->len, 8u), skb->data);
++		goto drop;
++	}
++	cfg = skb->data[0];
++	hlen = sipc5_hdr_len(skb->data);
++	if (sipc5_frame_len(skb->data) < skb->len)
++		skb_trim(skb, sipc5_frame_len(skb->data));
++	if ((cfg & SIPC5_EXT_FIELD_MASK) == SIPC5_MULTI_FRAME_CFG &&
++	    sipc5_fmt_ch(ch)) {
++		struct sk_buff_head *q;
++		unsigned long flags;
++
++		ctrl = skb->data[4];
++		q = &iod->multi_q[ctrl & 0x7f];
++		skb_pull(skb, hlen);
++		skb_queue_tail(q, skb);
++		if (!(ctrl & 0x80)) {
++			spin_lock_irqsave(&iod->rxq.lock, flags);
++			skb_queue_splice_tail_init(q, &iod->rxq);
++			spin_unlock_irqrestore(&iod->rxq.lock, flags);
++			wake_up(&iod->wq);
++		}
++		return;
++	}
++	skb_pull(skb, hlen);
++	iod_queue(iod, skb);
++	return;
++drop:
++	kfree_skb(skb);
++}
++
++static void rx_ring(struct shannon *shn, struct shn_rb *rb)
++{
++	unsigned int in = le16_to_cpu(READ_ONCE(*rb->wp));
++	unsigned int out = le16_to_cpu(READ_ONCE(*rb->rp));
++	unsigned int len, ch;
++	struct sk_buff *skb;
++	u8 *buf;
++
++	if (in >= rb->len || out >= rb->len) {
++		dev_err_ratelimited(shn->dev, "DL ring %u dirty: %u %u\n",
++				    rb->id, in, out);
++		return;
++	}
++	dma_rmb();
++	while (out != in) {
++		u32 sz = le32_to_cpu(rb->size_v[out]);
++
++		len = sz & 0xffff;
++		ch = sz >> 16;
++		buf = rb->buff_rgn + out * rb->buff_size;
++		if (len > rb->buff_size) {
++			dev_err_ratelimited(shn->dev, "DL ring %u: size %u\n",
++					    rb->id, len);
++			goto next;
++		}
++		if (sipc_ps_ch(rb->ch)) {
++			rx_net(shn, ch, buf, len);
++			goto next;
++		}
++		if (rb->more_skb) {
++			skb_put_data(rb->more_skb, buf,
++				     min_t(unsigned int, len, skb_tailroom(rb->more_skb)));
++			if (rb->more_skb->len >= rb->more_total) {
++				rx_frame(shn, rb->more_skb, rb->ch);
++				rb->more_skb = NULL;
++			}
++			goto next;
++		}
++		if (rb->lnk_hdr && len >= SIPC5_MIN_HDR &&
++		    sipc5_frame_len(buf) > len) {
++			rb->more_total = sipc5_frame_len(buf);
++			rb->more_skb = alloc_skb(rb->more_total, GFP_KERNEL);
++			if (rb->more_skb)
++				skb_put_data(rb->more_skb, buf, len);
++			goto next;
++		}
++		skb = alloc_skb(len, GFP_KERNEL);
++		if (skb) {
++			skb_put_data(skb, buf, len);
++			rx_frame(shn, skb, rb->ch);
++		}
++next:
++		out = (out + 1) % rb->len;
++		WRITE_ONCE(*rb->rp, cpu_to_le16(out));
++	}
++}
++
++static void rx_zerocopy(struct shannon *shn, struct shn_rb *rb)
++{
++	unsigned int in = le16_to_cpu(READ_ONCE(*rb->wp));
++	unsigned int len, ch;
++	u64 off;
++
++	if (in >= rb->len)
++		return;
++	dma_rmb();
++	while (rb->pre_rp != in) {
++		u32 sz = le32_to_cpu(rb->size_v[rb->pre_rp]);
++
++		memcpy(&off, rb->buff_rgn + rb->pre_rp * rb->buff_size,
++		       sizeof(off));
++		len = sz & 0xffff;
++		ch = sz >> 16;
++		off -= SHM_IPC_SIZE;
++		if (off + len > SHM_ZMB_SIZE)
++			dev_err_ratelimited(shn->dev, "zerocopy offset %#llx\n",
++					    off);
++		else
++			rx_net(shn, ch, shn->zmb + off, len);
++		rb->pre_rp = (rb->pre_rp + 1) % rb->len;
++	}
++	zc_post(shn, rb);
++}
++
++/* boot/dump frames in the legacy RAW queue */
++static void rx_legacy(struct shannon *shn)
++{
++	u8 *buf = shn->ipc + LEG_RAW_RX_BUFF;
++	unsigned int qsize = LEG_RAW_RX_SIZE;
++	unsigned int in = readl(shn->ipc + LEG_RAW_RX_HEAD);
++	unsigned int out = readl(shn->ipc + LEG_RAW_RX_TAIL);
++	struct sk_buff *skb;
++	unsigned int len, i;
++	u8 hdr[SIPC5_MIN_HDR];
++
++	if (in >= qsize || out >= qsize)
++		return;
++	dma_rmb();
++	while (out != in) {
++		for (i = 0; i < SIPC5_MIN_HDR; i++)
++			hdr[i] = buf[(out + i) % qsize];
++		len = sipc5_frame_len(hdr);
++		if (hdr[0] & SIPC5_PADDING_EXIST)
++			len += sipc5_pad(len);
++		if ((hdr[0] & SIPC5_START_MASK) != SIPC5_START_MASK ||
++		    len > circ_usage(qsize, in, out) || len < SIPC5_MIN_HDR) {
++			dev_err(shn->dev, "legacy RX: bad frame %4ph\n", hdr);
++			out = in;
++			break;
++		}
++		skb = alloc_skb(len, GFP_KERNEL);
++		if (skb) {
++			u8 *d = skb_put(skb, len);
++
++			for (i = 0; i < len; i++)
++				d[i] = buf[(out + i) % qsize];
++			rx_frame(shn, skb, hdr[1]);
++		}
++		out = (out + len) % qsize;
++	}
++	writel(out, shn->ipc + LEG_RAW_RX_TAIL);
++}
++
++static int tx_legacy(struct shannon *shn, const u8 *data, unsigned int len)
++{
++	u8 *buf = shn->ipc + LEG_RAW_TX_BUFF;
++	unsigned int qsize = LEG_RAW_TX_SIZE;
++	unsigned int in, out, i;
++	int tries = 0;
++
++	for (;;) {
++		in = readl(shn->ipc + LEG_RAW_TX_HEAD);
++		out = readl(shn->ipc + LEG_RAW_TX_TAIL);
++		if (in >= qsize || out >= qsize)
++			return -EIO;
++		if (circ_space(qsize, in, out) >= len)
++			break;
++		if (++tries > 20)
++			return -ENOSPC;
++		msleep(50);
++	}
++	for (i = 0; i < len; i++)
++		buf[(in + i) % qsize] = data[i];
++	dma_wmb();
++	writel((in + len) % qsize, shn->ipc + LEG_RAW_TX_HEAD);
++	send_ipc_irq(shn, MASK_INT_VALID | MASK_SEND_DATA);
++	return len;
++}
++
++static void shn_rx(struct shannon *shn)
++{
++	unsigned int i;
++
++	if (!shn->sbd_active) {
++		rx_legacy(shn);
++		return;
++	}
++	for (i = 0; i < shn->num_links; i++) {
++		struct shn_rb *rb = &shn->links[i].rb[DL];
++
++		if (rb->zerocopy)
++			rx_zerocopy(shn, rb);
++		else
++			rx_ring(shn, rb);
++	}
++}
++
++static irqreturn_t mbox_hardirq(int irq, void *data)
++{
++	struct shannon *shn = data;
++	u32 stat;
++	u16 msg;
++
++	stat = readl(shn->mbox + MCU_IPC_INTSR0) & (CP2AP_IRQS << 16);
++	if (!stat)
++		return IRQ_NONE;
++	writel(stat, shn->mbox + MCU_IPC_INTCR0);
++	stat >>= 16;
++
++	spin_lock(&shn->msgq_lock);
++	if (stat & BIT(IRQ_CP2AP_MSG)) {
++		msg = mbox_get(shn, MBX_CP2AP_MSG);
++		if (!kfifo_put(&shn->msgq, msg))
++			dev_err_ratelimited(shn->dev, "message queue full\n");
++	}
++	shn->pending_irqs |= stat;
++	spin_unlock(&shn->msgq_lock);
++	return IRQ_WAKE_THREAD;
++}
++
++static irqreturn_t mbox_thread(int irq, void *data)
++{
++	struct shannon *shn = data;
++	u32 pending, st;
++	bool rx = false;
++	u16 msg;
++
++	spin_lock_irq(&shn->msgq_lock);
++	pending = shn->pending_irqs;
++	shn->pending_irqs = 0;
++	spin_unlock_irq(&shn->msgq_lock);
++
++	if (pending & ~BIT(IRQ_CP2AP_MSG)) {
++		st = mbox_get(shn, MBX_CP2AP_STATUS);
++		dev_dbg(shn->dev, "irqs %#x, CP status %#x\n", pending, st);
++		if ((pending & BIT(IRQ_CP2AP_ACTIVE)) && !(st & CP_LTE_ACTIVE) &&
++		    shn->state == STATE_ONLINE) {
++			dev_err(shn->dev, "CP went inactive\n");
++			shn->ipc_up = false;
++			shn_set_state(shn, STATE_OFFLINE);
++		}
++	}
++
++	for (;;) {
++		spin_lock_irq(&shn->msgq_lock);
++		if (!kfifo_get(&shn->msgq, &msg)) {
++			spin_unlock_irq(&shn->msgq_lock);
++			break;
++		}
++		spin_unlock_irq(&shn->msgq_lock);
++		dev_dbg(shn->dev, "CP message %#x\n", msg);
++		if (msg & MASK_CMD_VALID)
++			cmd_handler(shn, msg & MASK_CMD_FIELD);
++		rx = true;
++	}
++	if (rx)
++		shn_rx(shn);
++	return IRQ_HANDLED;
++}
++
++static irqreturn_t cp_active_irq(int irq, void *data)
++{
++	struct shannon *shn = data;
++
++	disable_irq_nosync(irq);
++	dev_err(shn->dev, "CP_ACTIVE interrupt (CP failure), state %s\n",
++		state_names[shn->state]);
++	return IRQ_HANDLED;
++}
++
++static irqreturn_t cp_reset_req_irq(int irq, void *data)
++{
++	struct shannon *shn = data;
++
++	disable_irq_nosync(irq);
++	dev_err(shn->dev, "CP reset request (CP watchdog)\n");
++	cp_ctrl_update(shn, CP_CTRL_NS_SEL, 0, CP_RESET_REQ_CLR);
++	shn->ipc_up = false;
++	shn_set_state(shn, STATE_CRASH_WATCHDOG);
++	return IRQ_HANDLED;
++}
++
++/* ------------------------------------------------------------ boot ioctls */
++
++static int shn_modem_on(struct shannon *shn)
++{
++	int i, ret;
++
++	dev_info(shn->dev, "CP on, CP status %#x\n",
++		 mbox_get(shn, MBX_CP2AP_STATUS));
++	shn->state = STATE_OFFLINE;
++	shn->ipc_up = false;
++	shn->boot_done = false;
++	shn->sbd_active = false;
++
++	for (i = 0; i < MCU_IPC_NUM_MBOX; i++)
++		mbox_set(shn, i, 0);
++	mbox_update(shn, MBX_AP2CP_STATUS, AP_SYS_REV,
++		    FIELD_PREP(AP_SYS_REV, shn->hw_rev));
++	/* single SIM */
++	mbox_update(shn, MBX_AP2CP_STATUS, AP_DS_DET, FIELD_PREP(AP_DS_DET, 0));
++	/* display connected, panel ID 0 */
++	mbox_update(shn, MBX_AP2CP_STATUS, AP_DEVICE_TYPE,
++		    FIELD_PREP(AP_DEVICE_TYPE, 0x10));
++	mbox_update(shn, MBX_AP2CP_STATUS, AP_PDA_ACTIVE, AP_PDA_ACTIVE);
++
++	ret = cp_get_power_status(shn);
++	if (ret > 0) {
++		dev_info(shn->dev, "CP already powered, releasing it\n");
++		ret = cp_release(shn);
++	} else if (!ret) {
++		ret = cp_power_on(shn);
++	}
++	cp_print_status(shn);
++	msleep(300);
++	return ret;
++}
++
++static int shn_modem_off(struct shannon *shn)
++{
++	dev_info(shn->dev, "CP off\n");
++	mbox_int(shn, INT_AP2CP_WAKEUP);
++	fsleep(5000);
++	shn->ipc_up = false;
++	shn_set_state(shn, STATE_OFFLINE);
++	return cp_power_off(shn);
++}
++
++static int shn_modem_reset(struct shannon *shn)
++{
++	int ret = 0;
++
++	dev_info(shn->dev, "CP reset\n");
++	if (shn->state == STATE_OFFLINE)
++		return 0;
++	shn->ipc_up = false;
++	shn->sbd_active = false;
++	shn_set_state(shn, STATE_OFFLINE);
++	if (cp_get_power_status(shn) > 0) {
++		mbox_int(shn, INT_AP2CP_WAKEUP);
++		fsleep(5000);
++		ret = cp_reset(shn);
++		mbox_sw_reset(shn);
++	}
++	return ret;
++}
++
++static int shn_boot_on(struct shannon *shn)
++{
++	int cnt = 100;
++
++	shn->ipc_up = false;
++	shn->boot_done = false;
++	shn->sbd_active = false;
++	reinit_completion(&shn->init_cmpl);
++	shn_set_state(shn, STATE_BOOTING);
++
++	while (!cp_status(shn)) {
++		if (--cnt <= 0) {
++			dev_err(shn->dev, "CP status still 0\n");
++			cp_print_status(shn);
++			return -EACCES;
++		}
++		usleep_range(10000, 20000);
++	}
++	dev_info(shn->dev, "boot on, CP status %u\n", cp_status(shn));
++	if (shn->irq_cp_active > 0)
++		enable_irq(shn->irq_cp_active);
++	return 0;
++}
++
++static int shn_boot_off(struct shannon *shn)
++{
++	long ret;
++
++	ret = wait_for_completion_interruptible_timeout(&shn->init_cmpl,
++							15 * HZ);
++	if (shn->irq_cp_active > 0)
++		disable_irq(shn->irq_cp_active);
++	if (ret <= 0) {
++		dev_err(shn->dev, "no PHONE_START from the CP\n");
++		cp_print_status(shn);
++		return ret ? ret : -EAGAIN;
++	}
++	if (shn->irq_cp_reset_req > 0)
++		enable_irq(shn->irq_cp_reset_req);
++	shn_set_state(shn, STATE_ONLINE);
++	return 0;
++}
++
++static int shn_dl_start(struct shannon *shn)
++{
++	shn->sbd_active = false;
++	legacy_reset(shn);
++	shn->aligned = true;
++	writel(MEM_BOOT_MAGIC, shn->ipc + LEG_MAGIC);
++	if (readl(shn->ipc + LEG_MAGIC) != MEM_BOOT_MAGIC)
++		return -EFAULT;
++	mbox_update(shn, MBX_AP2CP_STATUS, AP_STATUS, FIELD_PREP(AP_STATUS, 1));
++	return 0;
++}
++
++static int shn_xmit_boot(struct shannon *shn, void __user *arg)
++{
++	struct modem_firmware mf;
++	size_t space;
++	u8 *base;
++
++	if (copy_from_user(&mf, arg, sizeof(mf)))
++		return -EFAULT;
++	base = mf.mode ? shn->ipc : shn->shm;
++	space = mf.mode ? SHM_IPC_SIZE : SHM_IPC_OFFSET;
++	dev_dbg(shn->dev, "xmit_boot: mode %u offset %#x len %#x size %#x\n",
++		mf.mode, mf.m_offset, mf.len, mf.size);
++	if (mf.size > space || mf.len > space || mf.m_offset > space - mf.len)
++		return -EINVAL;
++	if (copy_from_user(base + mf.m_offset, u64_to_user_ptr(mf.binary),
++			   mf.len))
++		return -EFAULT;
++	return 0;
++}
++
++static int shn_security_req(struct shannon *shn, void __user *arg)
++{
++	struct modem_sec_req req;
++	unsigned long p2, p3, ret;
++
++	if (copy_from_user(&req, arg, sizeof(req)))
++		return -EFAULT;
++	switch (req.mode) {
++	case 0:
++		p2 = req.size_boot;
++		p3 = req.size_main;
++		break;
++	case 1:
++		p2 = req.size_boot;
++		p3 = shn->shm_phys + SHM_IPC_OFFSET;
++		break;
++	default:
++		p2 = 0;
++		p3 = 0;
++		break;
++	}
++	shn_smc(SMC_SSS_CLK, 0, 0, 0);
++	ret = shn_smc(SMC_CP, req.mode, p2, p3);
++	shn_smc(SMC_SSS_CLK, 1, 0, 0);
++	dev_info(shn->dev, "security request mode %u (%#lx, %#lx): %#lx\n",
++		 req.mode, p2, p3, ret);
++	return (int)ret;
++}
++
++static long shn_boot_ioctl(struct shannon *shn, unsigned int cmd,
++			   void __user *uarg)
++{
++	u8 *srinfo = shn->ipc + (shn->sbd_active ? SHM_SRINFO_SBD_OFFSET :
++						    SHM_SRINFO_OFFSET);
++	u32 size, n;
++	long ret;
++
++	switch (cmd) {
++	case IOCTL_MODEM_STATUS:
++		return shn->state;
++	case IOCTL_MODEM_XMIT_BOOT:
++		return shn_xmit_boot(shn, uarg);
++	case IOCTL_MODEM_GET_SHMEM_SRINFO:
++		if (get_user(n, (u32 __user *)uarg))
++			return -EFAULT;
++		size = min_t(u32, n, SHM_SRINFO_SIZE);
++		if (put_user(size, (u32 __user *)uarg) ||
++		    copy_to_user(uarg + 4, srinfo, size))
++			return -EFAULT;
++		return 0;
++	case IOCTL_MODEM_SET_SHMEM_SRINFO:
++		if (get_user(n, (u32 __user *)uarg))
++			return -EFAULT;
++		if (copy_from_user(srinfo, uarg + 4,
++				   min_t(u32, n, SHM_SRINFO_SIZE)))
++			return -EFAULT;
++		return 0;
++	case IOCTL_MODEM_GET_CP_BOOTLOG:
++		n = get_unaligned_le32(shn->ipc + SHM_BOOTLOG_BASE);
++		if (n && n < SHM_BOOTLOG_SIZE - 4)
++			dev_info(shn->dev, "CP boot log: %.*s\n", n,
++				 shn->ipc + SHM_BOOTLOG_BASE + 4);
++		return 0;
++	case IOCTL_MODEM_CLR_CP_BOOTLOG:
++		memset(shn->ipc + SHM_BOOTLOG_BASE, 0, SHM_BOOTLOG_SIZE);
++		return 0;
++	}
++
++	mutex_lock(&shn->lock);
++	switch (cmd) {
++	case IOCTL_MODEM_ON:
++		ret = shn_modem_on(shn);
++		break;
++	case IOCTL_MODEM_OFF:
++		ret = shn_modem_off(shn);
++		break;
++	case IOCTL_MODEM_RESET:
++		ret = shn_modem_reset(shn);
++		break;
++	case IOCTL_MODEM_BOOT_ON:
++		ret = shn_boot_on(shn);
++		break;
++	case IOCTL_MODEM_BOOT_OFF:
++		ret = shn_boot_off(shn);
++		break;
++	case IOCTL_MODEM_BOOT_DONE:
++		ret = 0;
++		break;
++	case IOCTL_MODEM_DL_START:
++		ret = shn_dl_start(shn);
++		break;
++	case IOCTL_MODEM_FW_UPDATE:
++		ret = 0;
++		break;
++	case IOCTL_SECURITY_REQ:
++		ret = shn_security_req(shn, uarg);
++		break;
++	case IOCTL_MODEM_AIRPLANE_MODE:
++	case IOCTL_MODEM_CRASH_REASON:
++		ret = 0;
++		break;
++	default:
++		ret = -EINVAL;
++		break;
++	}
++	mutex_unlock(&shn->lock);
++	dev_info(shn->dev, "ioctl %#x (nr %#x) -> %ld\n", cmd, _IOC_NR(cmd), ret);
++	return ret;
++}
++
++/* ------------------------------------------------------------ misc devices */
++
++static int iod_open(struct inode *inode, struct file *filp)
++{
++	struct shn_iod *iod = container_of(filp->private_data, struct shn_iod,
++					   misc);
++	struct shannon *shn = iod->shn;
++	u8 ch = iod->desc->ch;
++
++	filp->private_data = iod;
++	atomic_inc(&iod->opened);
++	dev_info(shn->dev, "%s opened by %s (%d)\n", iod->desc->name,
++		 current->comm, atomic_read(&iod->opened));
++
++	if ((sipc5_fmt_ch(ch) || sipc5_rfs_ch(ch)) && shn->ipc_up &&
++	    !shn->boot_done && rild_ready(shn)) {
++		dev_info(shn->dev, "INIT_END -> CP\n");
++		send_cmd(shn, CMD_INIT_END);
++		shn->boot_done = true;
++	}
++	return 0;
++}
++
++static int iod_release(struct inode *inode, struct file *filp)
++{
++	struct shn_iod *iod = filp->private_data;
++	int i;
++
++	if (atomic_dec_and_test(&iod->opened)) {
++		skb_queue_purge(&iod->rxq);
++		for (i = 0; i < ARRAY_SIZE(iod->multi_q); i++)
++			skb_queue_purge(&iod->multi_q[i]);
++	}
++	return 0;
++}
++
++static __poll_t iod_poll(struct file *filp, poll_table *wait)
++{
++	struct shn_iod *iod = filp->private_data;
++	struct shannon *shn = iod->shn;
++
++	poll_wait(filp, &iod->wq, wait);
++
++	switch (shn->state) {
++	case STATE_BOOTING:
++	case STATE_ONLINE:
++		if (!skb_queue_empty(&iod->rxq))
++			return EPOLLIN | EPOLLRDNORM;
++		return 0;
++	case STATE_CRASH_EXIT:
++	case STATE_CRASH_RESET:
++	case STATE_NV_REBUILDING:
++	case STATE_CRASH_WATCHDOG:
++		if (iod->desc->format == SHN_FMT || iod->desc->format == SHN_BOOT)
++			return EPOLLHUP;
++		if (!skb_queue_empty(&iod->rxq))
++			return EPOLLIN | EPOLLRDNORM;
++		return 0;
++	default:
++		return 0;
++	}
++}
++
++static ssize_t iod_read(struct file *filp, char __user *buf, size_t count,
++			loff_t *ppos)
++{
++	struct shn_iod *iod = filp->private_data;
++	struct sk_buff *skb;
++	size_t n;
++
++	if (skb_queue_empty(&iod->rxq))
++		wait_event_interruptible_timeout(iod->wq,
++						 !skb_queue_empty(&iod->rxq),
++						 msecs_to_jiffies(100));
++	skb = skb_dequeue(&iod->rxq);
++	if (!skb)
++		return 0;
++	n = min_t(size_t, count, skb->len);
++	if (copy_to_user(buf, skb->data, n)) {
++		kfree_skb(skb);
++		return -EFAULT;
++	}
++	if (skb->len > n) {
++		skb_pull(skb, n);
++		skb_queue_head(&iod->rxq, skb);
++	} else {
++		consume_skb(skb);
++	}
++	return n;
++}
++
++static int iod_send_frame(struct shannon *shn, struct shn_iod *iod,
++			  const u8 *frame, unsigned int len)
++{
++	struct shn_rb *rb;
++	u8 ch = iod->desc->ch;
++
++	if (iod->desc->format == SHN_BOOT || iod->desc->format == SHN_DUMP)
++		return tx_legacy(shn, frame, len);
++	if (!shn->sbd_active || shn->ch2link[ch] >= shn->num_links)
++		return -ENODEV;
++	rb = &shn->links[shn->ch2link[ch]].rb[UL];
++	return sbd_tx(shn, rb, frame, len, 0);
++}
++
++static ssize_t iod_write(struct file *filp, const char __user *data,
++			 size_t count, loff_t *ppos)
++{
++	struct shn_iod *iod = filp->private_data;
++	struct shannon *shn = iod->shn;
++	unsigned int max = iod->desc->ul_size ?: 0x10000;
++	unsigned int hlen, pad, chunk, copied = 0;
++	bool multi;
++	u8 *frame;
++	int ret;
++
++	if (!count)
++		return 0;
++	if (sipc5_ipc_ch(iod->desc->ch) && shn->state != STATE_ONLINE &&
++	    shn->state != STATE_BOOTING)
++		return -EPERM;
++
++	multi = sipc5_fmt_ch(iod->desc->ch) && count + SIPC5_MIN_HDR > max;
++	hlen = multi ? SIPC5_HDR_CTL : SIPC5_MIN_HDR;
++	if (multi)
++		iod->info_id = (iod->info_id + 1) & 0x7f;
++
++	frame = kmalloc(min_t(size_t, count, max) + hlen + 8, GFP_KERNEL);
++	if (!frame)
++		return -ENOMEM;
++
++	while (copied < count) {
++		chunk = min_t(unsigned int, count - copied, max - hlen);
++		if (copy_from_user(frame + hlen, data + copied, chunk)) {
++			ret = -EFAULT;
++			goto out;
++		}
++		frame[0] = SIPC5_START_MASK;
++		if (shn->aligned)
++			frame[0] |= SIPC5_PADDING_EXIST;
++		if (multi)
++			frame[0] |= SIPC5_MULTI_FRAME_CFG;
++		frame[1] = iod->desc->ch;
++		put_unaligned_le16(hlen + chunk, frame + 2);
++		if (multi)
++			frame[4] = (copied + chunk < count ? 0x80 : 0) |
++				   iod->info_id;
++		pad = shn->aligned ? sipc5_pad(hlen + chunk) : 0;
++		memset(frame + hlen + chunk, 0, pad);
++		ret = iod_send_frame(shn, iod, frame, hlen + chunk + pad);
++		if (ret < 0)
++			goto out;
++		copied += chunk;
++	}
++	ret = count;
++out:
++	kfree(frame);
++	return ret;
++}
++
++static long iod_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
++{
++	struct shn_iod *iod = filp->private_data;
++
++	return shn_boot_ioctl(iod->shn, cmd, (void __user *)arg);
++}
++
++static const struct file_operations iod_fops = {
++	.owner = THIS_MODULE,
++	.open = iod_open,
++	.release = iod_release,
++	.poll = iod_poll,
++	.read = iod_read,
++	.write = iod_write,
++	.unlocked_ioctl = iod_ioctl,
++	.compat_ioctl = compat_ptr_ioctl,
++	.llseek = noop_llseek,
++};
++
++/* ------------------------------------------------------------ net devices */
++
++struct shn_netpriv {
++	struct shn_iod *iod;
++};
++
++static netdev_tx_t shn_net_xmit(struct sk_buff *skb, struct net_device *ndev)
++{
++	struct shn_netpriv *priv = netdev_priv(ndev);
++	struct shn_iod *iod = priv->iod;
++	struct shannon *shn = iod->shn;
++	struct shn_rb *rb;
++	int ret;
++
++	if (shn->state != STATE_ONLINE || !shn->sbd_active ||
++	    shn->ch2link[QOS_NORMAL] >= shn->num_links)
++		goto drop;
++	if (skb_linearize(skb))
++		goto drop;
++	rb = &shn->links[shn->ch2link[QOS_NORMAL]].rb[UL];
++	ret = sbd_tx(shn, rb, skb->data, skb->len, iod->desc->ch);
++	if (ret == -ENOSPC) {
++		ndev->stats.tx_fifo_errors++;
++		goto drop;
++	}
++	if (ret < 0)
++		goto drop;
++	ndev->stats.tx_packets++;
++	ndev->stats.tx_bytes += skb->len;
++	consume_skb(skb);
++	return NETDEV_TX_OK;
++drop:
++	ndev->stats.tx_dropped++;
++	kfree_skb(skb);
++	return NETDEV_TX_OK;
++}
++
++static int shn_net_open(struct net_device *ndev)
++{
++	struct shn_netpriv *priv = netdev_priv(ndev);
++
++	if (priv->iod->shn->state == STATE_ONLINE)
++		netif_carrier_on(ndev);
++	else
++		netif_carrier_off(ndev);
++	netif_start_queue(ndev);
++	return 0;
++}
++
++static int shn_net_stop(struct net_device *ndev)
++{
++	netif_stop_queue(ndev);
++	return 0;
++}
++
++static const struct net_device_ops shn_net_ops = {
++	.ndo_open = shn_net_open,
++	.ndo_stop = shn_net_stop,
++	.ndo_start_xmit = shn_net_xmit,
++};
++
++static void shn_net_setup(struct net_device *ndev)
++{
++	ndev->netdev_ops = &shn_net_ops;
++	ndev->type = ARPHRD_RAWIP;
++	ndev->flags = IFF_POINTOPOINT | IFF_NOARP;
++	ndev->mtu = 1500;
++	ndev->min_mtu = 68;
++	ndev->max_mtu = 2000;
++	ndev->hard_header_len = 0;
++	ndev->addr_len = 0;
++	ndev->tx_queue_len = 1000;
++	ndev->needs_free_netdev = true;
++}
++
++/* ------------------------------------------------------------ debugfs */
++
++static int shn_rings_show(struct seq_file *s, void *unused)
++{
++	struct shannon *shn = s->private;
++	unsigned int i, d;
++
++	seq_printf(s, "state %s sbd %d ipc_up %d boot_done %d\n",
++		   state_names[shn->state], shn->sbd_active, shn->ipc_up,
++		   shn->boot_done);
++	seq_printf(s, "ap status %#x cp status %#x ap2cp msg %#x cp2ap msg %#x\n",
++		   mbox_get(shn, MBX_AP2CP_STATUS), mbox_get(shn, MBX_CP2AP_STATUS),
++		   mbox_get(shn, MBX_AP2CP_MSG), mbox_get(shn, MBX_CP2AP_MSG));
++	if (!shn->sbd_active)
++		return 0;
++	for (i = 0; i < shn->num_links; i++) {
++		for (d = UL; d <= DL; d++) {
++			struct shn_rb *rb = &shn->links[i].rb[d];
++
++			seq_printf(s, "%u %s ch %3u len %4u size %4u rp %4u wp %4u%s pre_rp %u\n",
++				   i, d == UL ? "UL" : "DL", rb->ch, rb->len,
++				   rb->buff_size, le16_to_cpu(*rb->rp),
++				   le16_to_cpu(*rb->wp),
++				   rb->zerocopy ? " zc" : "", rb->pre_rp);
++		}
++	}
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(shn_rings);
++
++/* ------------------------------------------------------------ probe */
++
++static void shn_unregister(struct shannon *shn)
++{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(shn->iods); i++) {
++		struct shn_iod *iod = &shn->iods[i];
++
++		if (iod->misc.fops)
++			misc_deregister(&iod->misc);
++		iod->misc.fops = NULL;
++		if (iod->ndev)
++			unregister_netdev(iod->ndev);
++		iod->ndev = NULL;
++		skb_queue_purge(&iod->rxq);
++	}
++	for (i = 0; i < shn->num_links; i++) {
++		kfree_skb(shn->links[i].rb[DL].more_skb);
++		shn->links[i].rb[DL].more_skb = NULL;
++	}
++}
++
++static int shn_register(struct shannon *shn)
++{
++	int i, j, ret;
++
++	memset(shn->ch2link, 0xff, sizeof(shn->ch2link));
++	for (i = 0; i < ARRAY_SIZE(shn_iods); i++) {
++		const struct shn_iod_desc *d = &shn_iods[i];
++		struct shn_iod *iod = &shn->iods[i];
++		u8 ch = d->ch;
++
++		iod->desc = d;
++		iod->shn = shn;
++		skb_queue_head_init(&iod->rxq);
++		for (j = 0; j < ARRAY_SIZE(iod->multi_q); j++)
++			skb_queue_head_init(&iod->multi_q[j]);
++		init_waitqueue_head(&iod->wq);
++		if (ch)
++			shn->ch2iod[ch] = iod;
++
++		if ((sipc5_ipc_ch(ch) && !sipc_ps_ch(ch)) ||
++		    d->format == SHN_MULTI_RAW) {
++			struct shn_link *l = &shn->links[shn->num_links];
++
++			/* the first multipdp ring is the high priority one */
++			if (d->format == SHN_MULTI_RAW)
++				ch = shn->ch2link[QOS_HIPRIO] == 0xff ?
++					QOS_HIPRIO : QOS_NORMAL;
++			l->ch = ch;
++			l->desc = d;
++			spin_lock_init(&l->rb[UL].lock);
++			spin_lock_init(&l->rb[DL].lock);
++			shn->ch2link[ch] = shn->num_links++;
++		}
++	}
++
++	for (i = 0; i < ARRAY_SIZE(shn_iods); i++) {
++		struct shn_iod *iod = &shn->iods[i];
++
++		if (iod->desc->io == SHN_IO_MISC) {
++			iod->misc.minor = MISC_DYNAMIC_MINOR;
++			iod->misc.name = iod->desc->name;
++			iod->misc.fops = &iod_fops;
++			iod->misc.mode = 0660;
++			ret = misc_register(&iod->misc);
++			if (ret) {
++				iod->misc.fops = NULL;
++				goto err;
++			}
++		} else if (iod->desc->io == SHN_IO_NET) {
++			struct net_device *ndev;
++			struct shn_netpriv *priv;
++
++			ndev = alloc_netdev(sizeof(*priv), iod->desc->name,
++					    NET_NAME_PREDICTABLE, shn_net_setup);
++			if (!ndev) {
++				ret = -ENOMEM;
++				goto err;
++			}
++			priv = netdev_priv(ndev);
++			priv->iod = iod;
++			SET_NETDEV_DEV(ndev, shn->dev);
++			ret = register_netdev(ndev);
++			if (ret) {
++				free_netdev(ndev);
++				goto err;
++			}
++			netif_carrier_off(ndev);
++			iod->ndev = ndev;
++		}
++	}
++	return 0;
++err:
++	shn_unregister(shn);
++	return ret;
++}
++
++static int shn_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct gpio_descs *revs;
++	struct shannon *shn;
++	struct resource res;
++	int i, ret;
++
++	shn = devm_kzalloc(dev, sizeof(*shn), GFP_KERNEL);
++	if (!shn)
++		return -ENOMEM;
++	shn->dev = dev;
++	spin_lock_init(&shn->mbox_lock);
++	spin_lock_init(&shn->msgq_lock);
++	INIT_KFIFO(shn->msgq);
++	mutex_init(&shn->lock);
++	init_completion(&shn->init_cmpl);
++	platform_set_drvdata(pdev, shn);
++
++	shn->mbox = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(shn->mbox))
++		return PTR_ERR(shn->mbox);
++
++	shn->pmu = syscon_regmap_lookup_by_phandle(dev->of_node,
++						   "samsung,pmu-syscon");
++	if (IS_ERR(shn->pmu))
++		return dev_err_probe(dev, PTR_ERR(shn->pmu), "no PMU\n");
++
++	ret = of_reserved_mem_region_to_resource(dev->of_node, 0, &res);
++	if (ret)
++		return dev_err_probe(dev, ret, "no memory-region\n");
++	shn->shm_phys = res.start;
++	shn->shm_size = resource_size(&res);
++	if (shn->shm_size < SHM_ZMB_OFFSET + SHM_ZMB_SIZE)
++		return dev_err_probe(dev, -EINVAL, "memory region too small\n");
++	shn->shm = devm_memremap(dev, res.start, shn->shm_size, MEMREMAP_WC);
++	if (IS_ERR(shn->shm))
++		return PTR_ERR(shn->shm);
++	shn->ipc = shn->shm + SHM_IPC_OFFSET;
++	shn->zmb = shn->shm + SHM_ZMB_OFFSET;
++
++	revs = devm_gpiod_get_array_optional(dev, "hw-rev", GPIOD_IN);
++	if (IS_ERR(revs))
++		return PTR_ERR(revs);
++	if (revs) {
++		for (i = 0; i < revs->ndescs; i++)
++			if (gpiod_get_value_cansleep(revs->desc[i]) > 0)
++				shn->hw_rev |= BIT(i);
++	}
++
++	shn->irq_mbox = platform_get_irq_byname(pdev, "mailbox");
++	if (shn->irq_mbox < 0)
++		return shn->irq_mbox;
++	shn->irq_cp_active = platform_get_irq_byname_optional(pdev, "cp-active");
++	shn->irq_cp_reset_req = platform_get_irq_byname_optional(pdev,
++								 "cp-reset-req");
++
++	ret = shn_register(shn);
++	if (ret)
++		return ret;
++
++	mbox_hw_init(shn);
++	ret = devm_request_threaded_irq(dev, shn->irq_mbox, mbox_hardirq,
++					mbox_thread, IRQF_ONESHOT,
++					dev_name(dev), shn);
++	if (ret)
++		goto err;
++	if (shn->irq_cp_active > 0) {
++		ret = devm_request_threaded_irq(dev, shn->irq_cp_active, NULL,
++						cp_active_irq,
++						IRQF_ONESHOT | IRQF_NO_AUTOEN,
++						"cp-active", shn);
++		if (ret)
++			goto err;
++	}
++	if (shn->irq_cp_reset_req > 0) {
++		ret = devm_request_threaded_irq(dev, shn->irq_cp_reset_req,
++						NULL, cp_reset_req_irq,
++						IRQF_ONESHOT | IRQF_NO_AUTOEN,
++						"cp-reset-req", shn);
++		if (ret)
++			goto err;
++	}
++
++	shn->debugfs = debugfs_create_dir("shannon", NULL);
++	debugfs_create_file("rings", 0400, shn->debugfs, shn, &shn_rings_fops);
++
++	dev_info(dev, "carve-out %pa + %#zx, hw rev %#x, %u SBD channels\n",
++		 &shn->shm_phys, shn->shm_size, shn->hw_rev, shn->num_links);
++	cp_print_status(shn);
++	if (cp_get_power_status(shn) > 0) {
++		dev_info(dev, "CP is running, putting it in reset\n");
++		cp_reset(shn);
++		mbox_sw_reset(shn);
++	}
++	return 0;
++err:
++	shn_unregister(shn);
++	return ret;
++}
++
++static void shn_remove(struct platform_device *pdev)
++{
++	struct shannon *shn = platform_get_drvdata(pdev);
++
++	debugfs_remove_recursive(shn->debugfs);
++	if (cp_get_power_status(shn) > 0) {
++		/* leave it in reset: the next MODEM_ON releases it */
++		mbox_int(shn, INT_AP2CP_WAKEUP);
++		fsleep(5000);
++		cp_reset(shn);
++	}
++	writel(readl(shn->mbox + MCU_IPC_INTMR0) | (CP2AP_IRQS << 16),
++	       shn->mbox + MCU_IPC_INTMR0);
++	shn_unregister(shn);
++}
++
++static const struct of_device_id shn_of_match[] = {
++	{ .compatible = "samsung,exynos8895-shannon-modem" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, shn_of_match);
++
++static struct platform_driver shn_driver = {
++	.probe = shn_probe,
++	.remove = shn_remove,
++	.driver = {
++		.name = "samsung-shannon",
++		.of_match_table = shn_of_match,
++	},
++};
++module_platform_driver(shn_driver);
++
++MODULE_DESCRIPTION("Samsung Shannon modem shared memory interface");
++MODULE_LICENSE("GPL");

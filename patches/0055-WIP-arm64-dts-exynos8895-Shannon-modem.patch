@@ -1,0 +1,68 @@
+From 4fd9b9d2ea40fcb454b8b7dc28884dfc05651ab3 Mon Sep 17 00:00:00 2001
+From: proshiv85-byte <proshiv85@gmail.com>
+Date: Sun, 29 Nov 2026 03:26:35 +0200
+Subject: [PATCH 55/55] WIP: arm64: dts: exynos8895: Shannon modem
+
+Add the modem node (MCU_IPC mailbox at 0x15b40000 and the CP interrupts)
+to the SoC dtsi, and enable it on dream2lte with the modem_if shared
+memory carve-out and the HW revision strap GPIOs.
+
+Assisted-by: Claude Opus 5.5 (Anthropic)
+---
+ arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts | 12 +++++++++++-
+ arch/arm64/boot/dts/exynos/exynos8895.dtsi          | 12 ++++++++++++
+ 2 files changed, 23 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts b/arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts
+index 80c8831bd..0fc007a48 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts
+@@ -112,7 +112,7 @@ crypto@f3400000 {
+ 			no-map;
+ 		};
+ 
+-		modem_if@f4c00000 {
++		modem_mem: modem_if@f4c00000 {
+ 			reg = <0 0xf4c00000 0x9000000>;
+ 			no-map;
+ 		};
+@@ -302,6 +302,16 @@ usb-crit {
+ 	};
+ };
+ 
++&modem {
++	memory-region = <&modem_mem>;
++	/* HW revision straps passed to the CP: CP_REV0..3, AP_REV0..3 */
++	hw-rev-gpios = <&gpf1 1 GPIO_ACTIVE_HIGH>, <&gpf1 2 GPIO_ACTIVE_HIGH>,
++		       <&gpf1 3 GPIO_ACTIVE_HIGH>, <&gpf1 7 GPIO_ACTIVE_HIGH>,
++		       <&gpd0 0 GPIO_ACTIVE_HIGH>, <&gpd0 1 GPIO_ACTIVE_HIGH>,
++		       <&gpd0 2 GPIO_ACTIVE_HIGH>, <&gpd0 3 GPIO_ACTIVE_HIGH>;
++	status = "okay";
++};
++
+ &abox {
+ 	status = "okay";
+ };
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895.dtsi b/arch/arm64/boot/dts/exynos/exynos8895.dtsi
+index d066c7269..11d3b7da7 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos8895.dtsi
+@@ -1975,6 +1975,18 @@ adc: adc@15b70000 {
+ 			status = "disabled";
+ 		};
+ 
++		modem: modem@15b40000 {
++			compatible = "samsung,exynos8895-shannon-modem";
++			/* MCU_IPC, the AP<->CP mailbox */
++			reg = <0x15b40000 0x180>;
++			interrupts = <GIC_SPI 97 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 21 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 57 IRQ_TYPE_LEVEL_HIGH>;
++			interrupt-names = "mailbox", "cp-active", "cp-reset-req";
++			samsung,pmu-syscon = <&pmu_system_controller>;
++			status = "disabled";
++		};
++
+ 		ap2apm_mailbox: mailbox@16440000 {
+ 			compatible = "samsung,exynos8895-mbox",
+ 				     "samsung,exynos850-mbox";

@@ -1,7 +1,7 @@
 From 487948394a22f8559ac3b27e381387d0b7baa6ff Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Sun, 15 Nov 2026 10:47:51 +0200
-Subject: [PATCH 46/53] WIP: mfd: madera: add system sleep callbacks
+Subject: [PATCH 46/55] WIP: mfd: madera: add system sleep callbacks
 
 With runtime PM callbacks only, the PM core sees the device as having no
 PM callbacks and enables smart suspend for it (the SPI controller ignores
