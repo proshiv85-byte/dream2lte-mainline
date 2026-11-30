@@ -3,10 +3,11 @@
 Mainline Linux for the **Samsung Galaxy S8+ (SM-G955F, "dream2lte", Exynos 8895)**,
 made for the [ARMtix (Artix Linux) port](https://github.com/proshiv85-byte/armtix-on-s8plus).
 
-> [!WARNING]
-> **This is in early development.** It boots and is usable over USB, but a lot of
-> hardware is not supported yet (see below). Expect breakage, and keep a working
-> boot image and TWRP at hand. Nothing here is upstream yet.
+> [!NOTE]
+> **Almost all of the hardware works** (see the table below). Still missing: the
+> rear camera, the earpiece and microphones, calls and SMS, and deep sleep.
+> Nothing here is upstream yet, so keep a working boot image and TWRP at hand
+> when flashing.
 
 The kernel is current mainline (7.3 and the start of the 7.4 merge window, the
 commit in [`patches/BASE`](patches/BASE)) plus the patches in [`patches/`](patches/).
