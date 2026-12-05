@@ -1,0 +1,434 @@
+From 9c73e82808b16f01c11b5bd69982f683c60d4cf7 Mon Sep 17 00:00:00 2001
+From: homecharlygit <carlosjs12@proton.me>
+Date: Thu, 3 Dec 2026 17:17:19 -0600
+Subject: [PATCH 62/62] Input: add a Maxim MAX77865 vibration motor and
+ notification LED driver
+
+The MAX77865 PMIC block at I2C 0x66 holds a haptic motor driver laid out
+like the MAX77843's (BIASEN in MAINCTRL1, MCONFIG with MODE/MEN/PWM
+divisor) and an RGB LED (LEDEN with two bits per channel, one current
+register per channel). On the Galaxy S8+ the motor is driven from SoC
+PWM1 (gpd0-5) at 20.48 kHz, as in the vendor device tree; channels 1-3
+of the LED are red, green and blue, channel 0 is not fitted.
+
+The motor is a memless force-feedback input device; its duty runs from
+50% (no drive) to 75%, the vendor kernel's strongest. The LEDs are LED
+class devices (red/green/blue:status), capped at 64 current steps.
+
+arm64: dts: exynos8895: add the PWM block; dream2lte: the PWM1 pin, the
+PMIC node with its LEDs.
+---
+ .../boot/dts/exynos/exynos8895-dream2lte.dts  |  44 +++
+ arch/arm64/boot/dts/exynos/exynos8895.dtsi    |  10 +
+ drivers/input/misc/Kconfig                    |  12 +
+ drivers/input/misc/Makefile                   |   1 +
+ drivers/input/misc/max77865-pmic.c            | 268 ++++++++++++++++++
+ 5 files changed, 335 insertions(+)
+ create mode 100644 drivers/input/misc/max77865-pmic.c
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts b/arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts
+index a1fbe4ddd..613ef121d 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts
+@@ -10,6 +10,7 @@
+ #include "exynos8895.dtsi"
+ #include <dt-bindings/gpio/gpio.h>
+ #include <dt-bindings/input/input.h>
++#include <dt-bindings/leds/common.h>
+ #include <dt-bindings/interrupt-controller/irq.h>
+ #include <dt-bindings/soc/samsung,exynos-usi.h>
+ 
+@@ -368,6 +369,14 @@ touchscreen@49 {
+ 	};
+ };
+ 
++&pwm {
++	pinctrl-0 = <&pwm_tout1>;
++	pinctrl-names = "default";
++	samsung,pwm-outputs = <1>;
++
++	status = "okay";
++};
++
+ &hsi2c_32 {
+ 	status = "okay";
+ 
+@@ -378,6 +387,33 @@ fuel-gauge@36 {
+ 		power-supplies = <&charger>;
+ 	};
+ 
++	/* MAX77865 PMIC block: vibration motor (PWM1) and notification LED */
++	pmic@66 {
++		compatible = "maxim,max77865-pmic";
++		reg = <0x66>;
++		pwms = <&pwm 1 48828 0>;	/* 20.48 kHz, as the vendor's */
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		led-red {
++			color = <LED_COLOR_ID_RED>;
++			function = LED_FUNCTION_STATUS;
++			reg = <1>;
++		};
++
++		led-green {
++			color = <LED_COLOR_ID_GREEN>;
++			function = LED_FUNCTION_STATUS;
++			reg = <2>;
++		};
++
++		led-blue {
++			color = <LED_COLOR_ID_BLUE>;
++			function = LED_FUNCTION_STATUS;
++			reg = <3>;
++		};
++	};
++
+ 	charger: charger@69 {
+ 		compatible = "maxim,max77865-charger";
+ 		reg = <0x69>;
+@@ -878,6 +914,14 @@ wlan_en: wlan-en-pins {
+ };
+ 
+ &pinctrl_peric0 {
++	/* PWM TOUT1: the MAX77865's haptic driver input */
++	pwm_tout1: pwm-tout1-pins {
++		samsung,pins = "gpd0-5";
++		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
++		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
++		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
++	};
++
+ 	sd2_pwr: sd2-pwr-pins {
+ 		samsung,pins = "gpb1-1";
+ 		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895.dtsi b/arch/arm64/boot/dts/exynos/exynos8895.dtsi
+index cebac3e73..7068bef4c 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos8895.dtsi
+@@ -516,6 +516,16 @@ serial_0: serial@10430000 {
+ 			status = "disabled";
+ 		};
+ 
++		pwm: pwm@104c0000 {
++			compatible = "samsung,exynos4210-pwm";
++			reg = <0x104c0000 0x1000>;
++			clocks = <&cmu_peric0 CLK_GOUT_PERIC0_PWM_I_PCLK_S0>;
++			clock-names = "timers";
++			#pwm-cells = <3>;
++
++			status = "disabled";
++		};
++
+ 		usi0: usi@10440000 {
+ 			compatible = "samsung,exynos8895-usi";
+ 			ranges = <0x0 0x10440000 0x11000>;
+diff --git a/drivers/input/misc/Kconfig b/drivers/input/misc/Kconfig
+index 169768e3d..48dbb37c6 100644
+--- a/drivers/input/misc/Kconfig
++++ b/drivers/input/misc/Kconfig
+@@ -271,6 +271,18 @@ config INPUT_MAX77650_ONKEY
+ 	  To compile this driver as a module, choose M here: the module
+ 	  will be called max77650-onkey.
+ 
++config INPUT_MAX77865_PMIC
++	tristate "Maxim MAX77865 vibration motor and notification LED"
++	depends on I2C && PWM && LEDS_CLASS && OF
++	select INPUT_FF_MEMLESS
++	select REGMAP_I2C
++	help
++	  The haptic motor driver and the RGB LED of the Maxim MAX77865
++	  PMIC (I2C 0x66), as on the Samsung Galaxy S8+.
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called max77865-pmic.
++
+ config INPUT_MAX77693_HAPTIC
+ 	tristate "MAXIM MAX77693/MAX77705/MAX77843 haptic controller support"
+ 	depends on (MFD_MAX77693 || MFD_MAX77705 || MFD_MAX77843) && PWM
+diff --git a/drivers/input/misc/Makefile b/drivers/input/misc/Makefile
+index 1339619f0..2f4f3b90b 100644
+--- a/drivers/input/misc/Makefile
++++ b/drivers/input/misc/Makefile
+@@ -56,6 +56,7 @@ obj-$(CONFIG_INPUT_KXTJ9)		+= kxtj9.o
+ obj-$(CONFIG_INPUT_M68K_BEEP)		+= m68kspkr.o
+ obj-$(CONFIG_INPUT_MAX7360_ROTARY)	+= max7360-rotary.o
+ obj-$(CONFIG_INPUT_MAX77650_ONKEY)	+= max77650-onkey.o
++obj-$(CONFIG_INPUT_MAX77865_PMIC)	+= max77865-pmic.o
+ obj-$(CONFIG_INPUT_MAX77693_HAPTIC)	+= max77693-haptic.o
+ obj-$(CONFIG_INPUT_MAX8925_ONKEY)	+= max8925_onkey.o
+ obj-$(CONFIG_INPUT_MAX8997_HAPTIC)	+= max8997_haptic.o
+diff --git a/drivers/input/misc/max77865-pmic.c b/drivers/input/misc/max77865-pmic.c
+new file mode 100644
+index 000000000..4e88bb9bf
+--- /dev/null
++++ b/drivers/input/misc/max77865-pmic.c
+@@ -0,0 +1,268 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Maxim MAX77865 PMIC block (I2C 0x66): the vibration motor driver and the
++ * RGB notification LED, as wired on the Samsung Galaxy S8+ (dream2lte).
++ *
++ * The haptic block is laid out like the MAX77843's: BIASEN in MAINCTRL1,
++ * MCONFIG with MODE (bit 7), MEN (bit 6) and the PWM divisor. The motor is
++ * driven from an SoC PWM; 50% duty is no drive, more is drive. The vendor
++ * kernel never went above 75% (its strongest duty), and neither does this.
++ *
++ * The LED block: LEDEN (0x30) with two bits per channel (01 = on), then one
++ * current register per channel (0x31 + channel).
++ */
++
++#include <linux/bitfield.h>
++#include <linux/i2c.h>
++#include <linux/input.h>
++#include <linux/leds.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/pwm.h>
++#include <linux/regmap.h>
++#include <linux/workqueue.h>
++
++#define MAX77865_REG_ID		0x00
++#define MAX77865_ID		0x65
++#define MAX77865_REG_MAINCTRL1	0x02
++#define MAINCTRL1_BIASEN	BIT(7)
++#define MAX77865_REG_MCONFIG	0x10
++#define MCONFIG_MODE		BIT(7)
++#define MCONFIG_MEN		BIT(6)
++#define MCONFIG_PDIV		GENMASK(1, 0)
++/* the vendor's "haptic,reg2": MODE 1, PWM divisor 2 */
++#define MCONFIG_VENDOR		(MCONFIG_MODE | FIELD_PREP(MCONFIG_PDIV, 2))
++
++#define MAX77865_REG_LEDEN	0x30
++#define MAX77865_REG_LEDBRT(x)	(0x31 + (x))
++#define LEDEN_MASK(x)		(0x3 << (2 * (x)))
++#define LEDEN_ON(x)		(0x1 << (2 * (x)))
++#define MAX77865_LED_CHANNELS	4
++/* current register units; the LED is bright well below this */
++#define MAX77865_LED_MAX	64
++
++struct max77865_led {
++	struct led_classdev cdev;
++	struct max77865 *chip;
++	unsigned int channel;
++};
++
++struct max77865 {
++	struct device *dev;
++	struct regmap *regmap;
++	struct mutex lock;	/* LEDEN is shared by the channels */
++
++	struct input_dev *input;
++	struct pwm_device *pwm;
++	struct work_struct work;
++	u16 magnitude;
++	bool running;
++};
++
++static const struct regmap_config max77865_regmap = {
++	.reg_bits = 8,
++	.val_bits = 8,
++	.max_register = 0x3f,
++};
++
++/* ---- vibration motor ------------------------------------------------------ */
++
++static int max77865_motor(struct max77865 *chip, bool on)
++{
++	struct pwm_state state;
++	u64 period;
++	int ret;
++
++	pwm_init_state(chip->pwm, &state);
++	period = state.period;
++
++	if (on) {
++		/* 50% (still) to 75% (the vendor's strongest) */
++		state.duty_cycle = period / 2 + div_u64(period / 4 * chip->magnitude, 0xffff);
++		state.enabled = true;
++		ret = pwm_apply_might_sleep(chip->pwm, &state);
++		if (ret)
++			return ret;
++		ret = regmap_update_bits(chip->regmap, MAX77865_REG_MAINCTRL1,
++					 MAINCTRL1_BIASEN, MAINCTRL1_BIASEN);
++		if (ret)
++			return ret;
++		return regmap_write(chip->regmap, MAX77865_REG_MCONFIG,
++				    MCONFIG_VENDOR | MCONFIG_MEN);
++	}
++
++	ret = regmap_write(chip->regmap, MAX77865_REG_MCONFIG, MCONFIG_VENDOR);
++	state.duty_cycle = period / 2;
++	state.enabled = false;
++	pwm_apply_might_sleep(chip->pwm, &state);
++	return ret;
++}
++
++static void max77865_work(struct work_struct *work)
++{
++	struct max77865 *chip = container_of(work, struct max77865, work);
++	bool on = chip->magnitude > 0;
++	int ret;
++
++	if (on == chip->running && !on)
++		return;
++	ret = max77865_motor(chip, on);
++	if (ret)
++		dev_err(chip->dev, "motor %s failed: %d\n", on ? "on" : "off", ret);
++	chip->running = on && !ret;
++}
++
++static int max77865_play(struct input_dev *input, void *data,
++			 struct ff_effect *effect)
++{
++	struct max77865 *chip = input_get_drvdata(input);
++	u16 m = max(effect->u.rumble.strong_magnitude, effect->u.rumble.weak_magnitude);
++
++	chip->magnitude = m;
++	schedule_work(&chip->work);
++	return 0;
++}
++
++static void max77865_input_close(struct input_dev *input)
++{
++	struct max77865 *chip = input_get_drvdata(input);
++
++	cancel_work_sync(&chip->work);
++	if (chip->running)
++		max77865_motor(chip, false);
++	chip->running = false;
++}
++
++static int max77865_haptic_probe(struct max77865 *chip)
++{
++	int ret;
++
++	chip->pwm = devm_pwm_get(chip->dev, NULL);
++	if (IS_ERR(chip->pwm))
++		return dev_err_probe(chip->dev, PTR_ERR(chip->pwm), "no PWM\n");
++	INIT_WORK(&chip->work, max77865_work);
++
++	chip->input = devm_input_allocate_device(chip->dev);
++	if (!chip->input)
++		return -ENOMEM;
++	chip->input->name = "max77865-haptic";
++	chip->input->id.bustype = BUS_I2C;
++	chip->input->close = max77865_input_close;
++	input_set_drvdata(chip->input, chip);
++	input_set_capability(chip->input, EV_FF, FF_RUMBLE);
++
++	ret = input_ff_create_memless(chip->input, NULL, max77865_play);
++	if (ret)
++		return ret;
++	/* the motor off and in the vendor's mode until something plays */
++	regmap_write(chip->regmap, MAX77865_REG_MCONFIG, MCONFIG_VENDOR);
++	return input_register_device(chip->input);
++}
++
++/* ---- notification LED ------------------------------------------------------ */
++
++static int max77865_led_set(struct led_classdev *cdev, enum led_brightness value)
++{
++	struct max77865_led *led = container_of(cdev, struct max77865_led, cdev);
++	struct max77865 *chip = led->chip;
++	int ret;
++
++	mutex_lock(&chip->lock);
++	ret = regmap_write(chip->regmap, MAX77865_REG_LEDBRT(led->channel), value);
++	if (!ret)
++		ret = regmap_update_bits(chip->regmap, MAX77865_REG_LEDEN,
++					 LEDEN_MASK(led->channel),
++					 value ? LEDEN_ON(led->channel) : 0);
++	mutex_unlock(&chip->lock);
++	return ret;
++}
++
++static int max77865_leds_probe(struct max77865 *chip)
++{
++	for_each_available_child_of_node_scoped(chip->dev->of_node, np) {
++		struct led_init_data init = { .fwnode = of_fwnode_handle(np) };
++		struct max77865_led *led;
++		u32 channel;
++		int ret;
++
++		if (of_property_read_u32(np, "reg", &channel) ||
++		    channel >= MAX77865_LED_CHANNELS)
++			return dev_err_probe(chip->dev, -EINVAL, "%pOF: bad reg\n", np);
++
++		led = devm_kzalloc(chip->dev, sizeof(*led), GFP_KERNEL);
++		if (!led)
++			return -ENOMEM;
++		led->chip = chip;
++		led->channel = channel;
++		led->cdev.max_brightness = MAX77865_LED_MAX;
++		led->cdev.brightness_set_blocking = max77865_led_set;
++		led->cdev.flags = LED_CORE_SUSPENDRESUME;
++
++		ret = devm_led_classdev_register_ext(chip->dev, &led->cdev, &init);
++		if (ret)
++			return ret;
++	}
++	return 0;
++}
++
++/* ---- the chip -------------------------------------------------------------- */
++
++static int max77865_probe(struct i2c_client *client)
++{
++	struct max77865 *chip;
++	unsigned int id;
++	int ret;
++
++	chip = devm_kzalloc(&client->dev, sizeof(*chip), GFP_KERNEL);
++	if (!chip)
++		return -ENOMEM;
++	chip->dev = &client->dev;
++	mutex_init(&chip->lock);
++	i2c_set_clientdata(client, chip);
++
++	chip->regmap = devm_regmap_init_i2c(client, &max77865_regmap);
++	if (IS_ERR(chip->regmap))
++		return PTR_ERR(chip->regmap);
++
++	ret = regmap_read(chip->regmap, MAX77865_REG_ID, &id);
++	if (ret)
++		return dev_err_probe(chip->dev, ret, "cannot read the chip ID\n");
++	if (id != MAX77865_ID)
++		dev_warn(chip->dev, "unexpected chip ID 0x%02x\n", id);
++
++	/* the LEDs off: the bootloader may leave a channel on */
++	regmap_write(chip->regmap, MAX77865_REG_LEDEN, 0);
++
++	ret = max77865_haptic_probe(chip);
++	if (ret)
++		return ret;
++	return max77865_leds_probe(chip);
++}
++
++static void max77865_shutdown(struct i2c_client *client)
++{
++	struct max77865 *chip = i2c_get_clientdata(client);
++
++	cancel_work_sync(&chip->work);
++	regmap_write(chip->regmap, MAX77865_REG_MCONFIG, MCONFIG_VENDOR);
++	regmap_write(chip->regmap, MAX77865_REG_LEDEN, 0);
++}
++
++static const struct of_device_id max77865_of_match[] = {
++	{ .compatible = "maxim,max77865-pmic" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, max77865_of_match);
++
++static struct i2c_driver max77865_driver = {
++	.driver = {
++		.name = "max77865-pmic",
++		.of_match_table = max77865_of_match,
++	},
++	.probe = max77865_probe,
++	.shutdown = max77865_shutdown,
++};
++module_i2c_driver(max77865_driver);
++
++MODULE_DESCRIPTION("Maxim MAX77865 vibration motor and notification LED");
++MODULE_LICENSE("GPL");

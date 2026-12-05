@@ -1,7 +1,7 @@
 From a7d675d6f38a7debce8605a36d32a05001efd74d Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Sun, 15 Nov 2026 10:47:50 +0200
-Subject: [PATCH 43/60] WIP: phy: samsung: exynos5-usbdrd: Exynos8895
+Subject: [PATCH 43/62] WIP: phy: samsung: exynos5-usbdrd: Exynos8895
  SuperSpeed and suspend
 
 Set up the SuperSpeed part of the Exynos8895 USBCON PHY on the port that

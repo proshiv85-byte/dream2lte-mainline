@@ -1,7 +1,7 @@
 From 08dfec015ca20f9b83bba92344ae0053c9ca53b4 Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Sun, 29 Nov 2026 10:03:31 +0200
-Subject: [PATCH 58/60] WIP: media: i2c: ak7375: add AK7372 support
+Subject: [PATCH 58/62] WIP: media: i2c: ak7375: add AK7372 support
 
 The AK7372 focus VCM (front camera of the Galaxy S8) uses the AK7345
 register layout: 9-bit position in registers 0x00/0x01 and a mode

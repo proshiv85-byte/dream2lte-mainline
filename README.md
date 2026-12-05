@@ -37,6 +37,7 @@ It boots the ARMtix root filesystem from the internal UFS (the USERDATA partitio
 | Bluetooth | works (BCM4361 over UART1, BlueZ): pairing, A2DP headphones through PulseAudio. Needs the vendor patch file, see Rootfs notes |
 | USB host (OTG) | works through the USB-C controller (S2MM005) with 5 V from the charger (up to 1.5 A). Devices without the CC resistor (cheap USB-C gadgets) aren't detected, also not by the Samsung kernel: `echo source > /sys/class/typec/port0/port_type` forces host mode, `dual` goes back (do that before plugging in a PC or charger) |
 | Audio | headphone jack playback works (ABOX with the vendor Calliope firmware, CS47L93 codec), 48 kHz; needs the firmware, see Rootfs notes. loudspeaker works too (MAX98506 on UAIF4, [notes](notes/loudspeaker.md)); earpiece, mics and jack detection not yet. USB audio devices work |
+| Vibration, notification LED | works: the MAX77865 haptic block on SoC PWM1 as a force-feedback input device (`max77865-haptic`, `fftest`), the RGB LED as `red/green/blue:status` LED class devices (`max77865-pmic`, patch by [homecharlygit](https://github.com/homecharlygit) from the [ztOS S8+ port](https://github.com/homecharlygit/ztOS/tree/samsung-dream2lte)) |
 | Suspend | suspend-to-idle (s2idle, `echo mem > /sys/power/state`): devices and the screen are off, the CPUs idle until the power key or the RTC alarm wakes the phone. No deep sleep yet (the SoC stays powered) |
 | Modem (Shannon CP) | boots, registers on LTE, mobile data works on `rmnet0` (~13 Mbit/s down on my test); AT commands on `/dev/umts_router`. Needs Samsung's `cbd` from the phone's VENDOR partition in a small chroot and the test tools in [`tools/modem`](tools/modem), see [notes/modem.md](notes/modem.md). No SMS/calls/ModemManager yet |
 | Cameras | front camera (S5K3H1, 8 MP) works: raw capture at 3264x2448 / 1632x1224, 30 fps, through the CSIS MIPI receiver's own DMA (no Samsung ISP); libcamera's software ISP makes it a normal camera (needs the small libcamera patch in [`tools/libcamera`](tools/libcamera)), see [notes/camera.md](notes/camera.md). Fixed focus for now (the lens motor is driven, but no autofocus algorithm); rear camera not supported (behind the 73C3 companion chip) |
@@ -108,7 +109,13 @@ It boots the ARMtix root filesystem from the internal UFS (the USERDATA partitio
   MCLK1 out of the SoC's XCLKOUT, hence the Exynos8895 variant of
   `exynos-clkout`); ABOX, its SysMMU and power domain in the DT. A MAX98506
   loudspeaker amplifier on UAIF4 (pins gph3-0..3, not the vendor DT's
-  gph0-5..7, see [notes](notes/loudspeaker.md))
+  gph0-5..7, see [notes](notes/loudspeaker.md)). The UAIFs are started in
+  prepare, before the RDMA's trigger, so the DMA can't free-run ahead of the
+  I2S port that paces it (fix by homecharlygit, from the ztOS S8+ port)
+- vibration motor and notification LED: a new `max77865-pmic` driver for the
+  MAX77865's haptic block (driven from SoC PWM1 at 20.48 kHz, memless
+  force feedback) and its RGB LED; the SoC PWM block in the DT (by
+  homecharlygit, from the ztOS S8+ port)
 - Bluetooth: BCM4361 on UART1 for `hci_bcm`/`btbcm` (its placeholder
   address is marked unconfigured, so userspace sets the real one)
 - ADC: Exynos8895 variant of `exynos_adc`; the battery, charger and USB

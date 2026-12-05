@@ -1,0 +1,73 @@
+From babea9a21200228472db1a2b253ccbe8f603d046 Mon Sep 17 00:00:00 2001
+From: homecharlygit <carlosjs12@proton.me>
+Date: Thu, 3 Dec 2026 14:23:52 -0600
+Subject: [PATCH 61/62] ASoC: samsung: exynos8895-abox: start the UAIFs before
+ the RDMA
+
+The UAIF clock paces RDMA0. ASoC triggers the platform (the firmware's
+RDMA start IPC) before the DAI, so enabling the UAIFs from the DAI
+trigger raced the firmware; when the RDMA won it free-ran, draining the
+stream dozens of times too fast (a 1 s stream in 20 ms): a shriek.
+
+Enable the UAIFs in the DAI prepare instead and let them run for 5 ms
+(uaif_settle_us) before the trigger. Measured on an SM-G955F: 0 and
+200 us still free-run, 1 ms and more play in real time on UAIF0 and
+UAIF4, with all CPUs busy too.
+---
+ sound/soc/samsung/exynos8895-abox.c | 31 +++++++++++++++++++----------
+ 1 file changed, 20 insertions(+), 11 deletions(-)
+
+diff --git a/sound/soc/samsung/exynos8895-abox.c b/sound/soc/samsung/exynos8895-abox.c
+index 5c0856215..31d59195b 100644
+--- a/sound/soc/samsung/exynos8895-abox.c
++++ b/sound/soc/samsung/exynos8895-abox.c
+@@ -703,21 +703,30 @@ static int abox_dai_hw_params(struct snd_pcm_substream *substream,
+ 	return 0;
+ }
+ 
+-static int abox_dai_trigger(struct snd_pcm_substream *substream, int cmd,
++/*
++ * The UAIFs must be running before the RDMA starts: their clock is what
++ * paces it. ASoC triggers the platform (the firmware's RDMA start IPC)
++ * before the DAI, so enabling them from the DAI trigger races the firmware,
++ * and when the RDMA wins it free-runs: the mixer takes the samples as fast
++ * as the bus delivers them, the stream drains dozens of times too fast and
++ * the speaker gets a shriek. Enable them in prepare, which always runs
++ * before the trigger; they stay on until shutdown.
++ */
++static unsigned int uaif_settle_us = 5000;
++module_param(uaif_settle_us, uint, 0644);
++MODULE_PARM_DESC(uaif_settle_us, "time the UAIFs run before the RDMA starts");
++
++static int abox_dai_prepare(struct snd_pcm_substream *substream,
+ 			    struct snd_soc_dai *dai)
+ {
+ 	struct abox *abox = snd_soc_dai_get_drvdata(dai);
+ 	int i;
+ 
+-	switch (cmd) {
+-	case SNDRV_PCM_TRIGGER_START:
+-	case SNDRV_PCM_TRIGGER_RESUME:
+-	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
+-		for (i = 0; i < ARRAY_SIZE(abox_uaifs); i++)
+-			abox_update(abox, ABOX_UAIF_CTRL0(abox_uaifs[i]),
+-				    UAIF_SPK_ENABLE, UAIF_SPK_ENABLE);
+-		break;
+-	}
++	for (i = 0; i < ARRAY_SIZE(abox_uaifs); i++)
++		abox_update(abox, ABOX_UAIF_CTRL0(abox_uaifs[i]),
++			    UAIF_SPK_ENABLE, UAIF_SPK_ENABLE);
++	if (uaif_settle_us)
++		fsleep(uaif_settle_us);
+ 	return 0;
+ }
+ 
+@@ -737,7 +746,7 @@ static void abox_dai_shutdown(struct snd_pcm_substream *substream,
+ static const struct snd_soc_dai_ops abox_dai_ops = {
+ 	.set_fmt	= abox_dai_set_fmt,
+ 	.hw_params	= abox_dai_hw_params,
+-	.trigger	= abox_dai_trigger,
++	.prepare	= abox_dai_prepare,
+ 	.shutdown	= abox_dai_shutdown,
+ };
+ 
