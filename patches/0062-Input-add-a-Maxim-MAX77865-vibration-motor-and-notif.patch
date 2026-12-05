@@ -1,7 +1,7 @@
 From 9c73e82808b16f01c11b5bd69982f683c60d4cf7 Mon Sep 17 00:00:00 2001
 From: homecharlygit <carlosjs12@proton.me>
 Date: Thu, 3 Dec 2026 17:17:19 -0600
-Subject: [PATCH 62/62] Input: add a Maxim MAX77865 vibration motor and
+Subject: [PATCH 62/64] Input: add a Maxim MAX77865 vibration motor and
  notification LED driver
 
 The MAX77865 PMIC block at I2C 0x66 holds a haptic motor driver laid out
