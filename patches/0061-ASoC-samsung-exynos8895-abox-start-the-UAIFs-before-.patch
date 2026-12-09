@@ -1,7 +1,7 @@
 From babea9a21200228472db1a2b253ccbe8f603d046 Mon Sep 17 00:00:00 2001
 From: homecharlygit <carlosjs12@proton.me>
 Date: Thu, 3 Dec 2026 14:23:52 -0600
-Subject: [PATCH 61/66] ASoC: samsung: exynos8895-abox: start the UAIFs before
+Subject: [PATCH 61/69] ASoC: samsung: exynos8895-abox: start the UAIFs before
  the RDMA
 
 The UAIF clock paces RDMA0. ASoC triggers the platform (the firmware's

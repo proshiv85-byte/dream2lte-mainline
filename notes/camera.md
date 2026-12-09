@@ -22,10 +22,9 @@ simple pipeline with the software ISP turns them into normal cameras (`cam`,
   ~256 sharp at room distance, 0 and 511 (the ends) blurry. Mainline
   `ak7375` driver + an `asahi-kasei,ak7372` entry with a power-up position
   of 300; the sensor node's `lens-focus` links it, libcamera opens the lens
-  subdev (which powers it) but the simple pipeline has no autofocus, so the
-  focus stays fixed. Tune it live while a camera app runs:
-  `v4l2-ctl -d /dev/v4l-subdev1 -c focus_absolute=N` (0 = far end, 511 =
-  close).
+  subdev (which powers it) and the contrast autofocus (see
+  [User space](#user-space)) moves it. Manual tuning while a camera app
+  runs: `v4l2-ctl -d /dev/v4l-subdevN -c focus_absolute=N`.
 - Supplies from the **S2MPB02** camera PMIC on `hsi2c_25` (USI10) at 0x59:
   LDO5 1.05 V (core), LDO6 1.8 V (I/O), LDO13 2.8 V (analog), LDO16 2.8 V
   (AF). LDOn control register 0x1d+n: bit 7 enable, bits 6:0 voltage
@@ -76,7 +75,7 @@ simple pipeline with the software ISP turns them into normal cameras (`cam`,
 
 - This unit: **S5K2L2** (chip ID 0x20c2, rev 0xa3) at 0x2d and the **73C3
   companion** (ID 0x73c3) at 0x3d, both on `hsi2c_1`; AK7371 AF (0x0c) and
-  OIS (0x24) on `hsi2c_2` (not driven yet). Sensor MCLK0, companion MCLK2;
+  OIS (0x24) on `hsi2c_2`. Sensor MCLK0, companion MCLK2;
   resets: sensor gpc0-4, companion gpc1-1, OIS gpe6-0 (active low). All
   rails from the S2MPB02 (LDO1-4, 7-9, 11, 12, 14, 15, 17 and BUCK2).
 - Path: sensor -> companion -> **CSIS0** (0x12ca0000, CSIS v5), 4 lanes at
@@ -111,6 +110,24 @@ simple pipeline with the software ISP turns them into normal cameras (`cam`,
   the black level (pixel values go down to 0).
 - DVFS: CSIS0 sets the camera levels 690000 / 690000 while streaming (the
   front levels give a FIFO error on every frame at 4 x 2145 Mbps).
+- **AF/OIS bus**: `hsi2c_2` only works while the camera module is powered
+  (an unpowered OIS controller holds it down: every address times out).
+  The lens (AK7371, 9 bits, `ak7375` driver) is a runtime PM consumer of
+  the sensor (device link from `lens-focus`); position 0 = infinity end,
+  ~100 room distance, 511 = close. The OIS controller (Rumba S4 MCU,
+  16-bit registers) has no driver of its own: the sensor driver starts it
+  at stream on as the vendor does (calibration "user data" load 0x000f /
+  0x0010 / 0x000e, wait 0x000e = 0x14, 0x0039 = 1, fade 0x0238 / 0x023a,
+  mode 0x0002 = 0 still / 5 centering, 0x0000 = 1 start) and stops it at
+  stream off; `image_stabilization` control on the sensor subdev.
+- **Full resolution** (4032x3024, sensor mode 0 = 8064x3024 dual-pixel
+  readout, companion config 0) streams, but one green site of each 2x2
+  carries ~8 % of the signal and the other ~2x (their sum is right, R and
+  B match the binned mode): the companion needs the module calibration
+  (the vendor writes ~35 KB from the module ROM into companion memory and
+  sets 0x0044 = 1). Not done yet. The binned 2016x1512 mode is fine.
+- Brightness check: companion bypass (`api_debug_out` 0x003a = 0x99) passes
+  the sensor data through (black level 64 then included).
 - Video node: the CSIS0 node; `media-ctl -p` on the graph with
   `s5c73c3` finds it (the numbering depends on probe order).
 
@@ -120,7 +137,7 @@ simple pipeline with the software ISP turns them into normal cameras (`cam`,
 
 ## Kernel pieces
 
-- `drivers/media/i2c/ak7375.c`: AK7372 entry (fixed power-up focus).
+- `drivers/media/i2c/ak7375.c`: AK7372 (front) and AK7371 (rear) entries.
 - `drivers/regulator/s2mpb02-regulator.c`: S2MPB02 LDOs (new).
 - `drivers/media/i2c/s5k3h1.c`: sensor driver (CCI, s5k3m5 style), modes
   3264x2448 (link 736.65 MHz) and 1632x1224 (2x2 binned/scaled, link 359.65
@@ -132,7 +149,8 @@ simple pipeline with the software ISP turns them into normal cameras (`cam`,
   linked to the sensor subdev). CSIS0 and CSIS1 variants (PHY isolation and
   reset bits, interleave mode, storage mode, DVFS levels).
 - `drivers/media/i2c/s5k2l2.c`: rear sensor driver (vendor setB tables),
-  exposure, analogue gain (32 = 1x, 32..512), vblank.
+  exposure, analogue gain (32 = 1x, 32..512), vblank, lens device link,
+  OIS start/stop and `image_stabilization`.
 - `drivers/media/spi/s5c73c3.c`: the 73C3 companion as a bridge subdev
   between the sensor and CSIS0 (firmware over SPI, registers over I2C).
 - `drivers/i2c/busses/i2c-exynos5.c`: Exynos8895 HSI2C FIFO depth 16.
@@ -146,6 +164,17 @@ simple pipeline with the software ISP turns them into normal cameras (`cam`,
   level 0, behind the companion; gain = code / 32), and their sensor
   properties (1.12 / 1.4 µm pixels). Built natively on the phone
   (`QCAM=enabled` also builds the `qcam` viewer).
+- Second patch: **contrast autofocus** in the soft IPA (`Af` algorithm,
+  enabled by the `s5k2l2.yaml` / `s5k3h1.yaml` tuning files): the soft ISP
+  statistics gain a focus measure (differences of 4-sample green blocks in
+  the centre, minus 0.35 x the Gr/Gb difference as a noise estimate); the
+  IPA waits for a steady exposure, sweeps the lens coarse (48) then fine
+  (12) and parks at the peak (or at `defaultPosition` if the curve is
+  flat), and sweeps again when the scene changes (AfMode continuous by
+  default, auto + AfTrigger, manual). A new IPA signal carries the lens
+  position to the simple pipeline, which sets it on the sensor's lens.
+  Also fixes the GPU debayer's statistics window, which lost its x/y
+  offset: with a cropped output, AGC/AWB metered the top left corner.
 - dma-buf heaps (`/dev/dma_heap/*`) for the software ISP: kernel config +
   udev rule [`rootfs/70-dma-heap.rules`](../rootfs/70-dma-heap.rules)
   (group `video`).
@@ -161,9 +190,8 @@ simple pipeline with the software ISP turns them into normal cameras (`cam`,
 
 ## Next
 
-- Real autofocus (libcamera's simple pipeline/soft IPA have none; a
-  contrast AF algorithm would be needed), the EEPROM calibration data
-- Rear camera: full resolution (4032x3024, companion config 0), autofocus
-  (AK7371) and OIS, the companion's AF/WDR features
+- Rear camera: module calibration for the companion (full resolution
+  greens), verifying OIS on a moving phone, the companion's AF/WDR
+  features; front camera EEPROM calibration
 - Power: the PHY and CSIS are only on while streaming, but the CAM power
   domain stays on all the time (not modelled, like MFC/GPU)

@@ -1,0 +1,125 @@
+From a8fba9a7f44926985da797d8bcb9c9b1bd1773b0 Mon Sep 17 00:00:00 2001
+From: proshiv85-byte <proshiv85@gmail.com>
+Date: Wed, 9 Dec 2026 19:23:26 +0200
+Subject: [PATCH 67/69] media: rear camera: full resolution (4032x3024)
+
+- exynos8895-csis: drop the scratch buffer. It was only a placeholder
+  DMA address (the DMA is enabled with a real buffer at the first frame
+  start), and its frame-sized coherent allocation (24 MB at full
+  resolution) failed when CMA was fragmented. Point the DMA at the first
+  queued buffer instead, which vb2 guarantees.
+- s5c73c3: the companion's pads are progressive raw; force the field and
+  colorimetry in set_fmt so link validation with the sensor does not fail
+  with "field does not match".
+
+Full resolution streams; the companion still needs the module
+calibration data for correct green pixels in that mode.
+
+Assisted-by: Claude Opus 5.5 (Anthropic)
+---
+ .../samsung/exynos8895-csis/exynos8895-csis.c | 31 ++++++-------------
+ drivers/media/spi/s5c73c3.c                   |  7 +++++
+ 2 files changed, 16 insertions(+), 22 deletions(-)
+
+diff --git a/drivers/media/platform/samsung/exynos8895-csis/exynos8895-csis.c b/drivers/media/platform/samsung/exynos8895-csis/exynos8895-csis.c
+index 5a65b6db5..85172a30d 100644
+--- a/drivers/media/platform/samsung/exynos8895-csis/exynos8895-csis.c
++++ b/drivers/media/platform/samsung/exynos8895-csis/exynos8895-csis.c
+@@ -204,9 +204,6 @@ struct csis {
+ 	struct list_head queued;
+ 	struct csis_buffer *active;	/* being written now */
+ 	struct csis_buffer *next;	/* programmed for the next frame */
+-	void *scratch;
+-	dma_addr_t scratch_dma;
+-	size_t scratch_size;
+ 	u32 sequence;
+ 	unsigned long err_count;
+ 	u32 last_err0, last_err1, last_dma_err;
+@@ -361,6 +358,7 @@ static void csis_set_dma_addr(struct csis *csis, dma_addr_t addr)
+ static int csis_hw_start(struct csis *csis, s64 link_freq)
+ {
+ 	const struct csis_format *f = csis->cfmt;
++	struct csis_buffer *buf;
+ 	u32 val, settle = csis_settle(link_freq);
+ 	unsigned int vc;
+ 	int ret;
+@@ -463,8 +461,13 @@ static int csis_hw_start(struct csis *csis, s64 link_freq)
+ 	csis_write(csis, CSIS_DMA_RESOL(0), csis->pix.width);
+ 	csis_write(csis, CSIS_DMA_DATA_CTRL, 1);
+ 
+-	/* The DMA is enabled at the first frame start, see csis_irq() */
+-	csis_set_dma_addr(csis, csis->scratch_dma);
++	/*
++	 * The DMA is enabled at the first frame start, see csis_irq(); until
++	 * then it points at a queued buffer (vb2 starts streaming with one)
++	 * that it would be harmless to write.
++	 */
++	buf = list_first_entry(&csis->queued, struct csis_buffer, list);
++	csis_set_dma_addr(csis, vb2_dma_contig_plane_dma_addr(&buf->vb.vb2_buf, 0));
+ 	csis_write(csis, CSIS_DMA_CTRL(0), DMA_CTRL_DISABLE);
+ 
+ 	/* Common DMA: priorities, SRAM split, Q-channel; as the vendor */
+@@ -702,14 +705,6 @@ static int csis_start_streaming(struct vb2_queue *vq, unsigned int count)
+ 		goto err_pipeline;
+ 	}
+ 
+-	csis->scratch_size = csis->pix.sizeimage;
+-	csis->scratch = dma_alloc_coherent(csis->dev, csis->scratch_size,
+-					   &csis->scratch_dma, GFP_KERNEL);
+-	if (!csis->scratch) {
+-		ret = -ENOMEM;
+-		goto err_pipeline;
+-	}
+-
+ 	spin_lock_irqsave(&csis->slock, flags);
+ 	/* The first buffer is written in the frame after the first start */
+ 	csis->sequence = -2;
+@@ -728,7 +723,7 @@ static int csis_start_streaming(struct vb2_queue *vq, unsigned int count)
+ 
+ 	ret = csis_hw_start(csis, link_freq);
+ 	if (ret)
+-		goto err_scratch;
++		goto err_pipeline;
+ 
+ 	enable_irq(csis->irq);
+ 
+@@ -743,10 +738,6 @@ static int csis_start_streaming(struct vb2_queue *vq, unsigned int count)
+ err_hw:
+ 	disable_irq(csis->irq);
+ 	csis_hw_stop(csis);
+-err_scratch:
+-	dma_free_coherent(csis->dev, csis->scratch_size, csis->scratch,
+-			  csis->scratch_dma);
+-	csis->scratch = NULL;
+ err_pipeline:
+ 	video_device_pipeline_stop(&csis->vdev);
+ err_return:
+@@ -772,10 +763,6 @@ static void csis_stop_streaming(struct vb2_queue *vq)
+ 	clk_set_rate(csis->clk_cam, CSIS_CAM_IDLE_RATE);
+ 	clk_set_rate(csis->clk_intcam, CSIS_INTCAM_IDLE_RATE);
+ 
+-	dma_free_coherent(csis->dev, csis->scratch_size, csis->scratch,
+-			  csis->scratch_dma);
+-	csis->scratch = NULL;
+-
+ 	video_device_pipeline_stop(&csis->vdev);
+ }
+ 
+diff --git a/drivers/media/spi/s5c73c3.c b/drivers/media/spi/s5c73c3.c
+index fb2f1df76..e4188758f 100644
+--- a/drivers/media/spi/s5c73c3.c
++++ b/drivers/media/spi/s5c73c3.c
+@@ -353,6 +353,13 @@ static int c73c3_set_fmt(struct v4l2_subdev *sd,
+ 		fmt->format.width = c73c3_configs[1].width;
+ 		fmt->format.height = c73c3_configs[1].height;
+ 	}
++	/* RAW10 Bayer, progressive, as the sensor sends it */
++	fmt->format.code = MEDIA_BUS_FMT_SGRBG10_1X10;
++	fmt->format.field = V4L2_FIELD_NONE;
++	fmt->format.colorspace = V4L2_COLORSPACE_RAW;
++	fmt->format.xfer_func = V4L2_XFER_FUNC_NONE;
++	fmt->format.ycbcr_enc = V4L2_YCBCR_ENC_DEFAULT;
++	fmt->format.quantization = V4L2_QUANTIZATION_FULL_RANGE;
+ 
+ 	f = v4l2_subdev_state_get_format(state, C73C3_PAD_SINK);
+ 	*f = fmt->format;

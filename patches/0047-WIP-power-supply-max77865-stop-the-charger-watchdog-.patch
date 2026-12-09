@@ -1,7 +1,7 @@
 From 8f0d26f5d981706f366fe337ad078aa2e37174f1 Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Sun, 15 Nov 2026 10:47:51 +0200
-Subject: [PATCH 47/66] WIP: power: supply: max77865: stop the charger watchdog
+Subject: [PATCH 47/69] WIP: power: supply: max77865: stop the charger watchdog
  during suspend
 
 Nothing clears the charger watchdog while the system sleeps and charging

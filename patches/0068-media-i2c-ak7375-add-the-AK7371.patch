@@ -1,0 +1,61 @@
+From 061e365b332b80f10b8752a293596517cc173412 Mon Sep 17 00:00:00 2001
+From: proshiv85-byte <proshiv85@gmail.com>
+Date: Wed, 9 Dec 2026 19:23:26 +0200
+Subject: [PATCH 68/69] media: i2c: ak7375: add the AK7371
+
+The AK7371 is the 9-bit voice coil driver of the Galaxy S8's rear camera.
+Same register interface as the AK7375; position shifted by 7, standby
+mode 0x20.
+
+Assisted-by: Claude Opus 5.5 (Anthropic)
+---
+ .../bindings/media/i2c/asahi-kasei,ak7375.yaml   |  1 +
+ drivers/media/i2c/ak7375.c                       | 16 ++++++++++++++++
+ 2 files changed, 17 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/media/i2c/asahi-kasei,ak7375.yaml b/Documentation/devicetree/bindings/media/i2c/asahi-kasei,ak7375.yaml
+index fe312cc6a..6ee00b937 100644
+--- a/Documentation/devicetree/bindings/media/i2c/asahi-kasei,ak7375.yaml
++++ b/Documentation/devicetree/bindings/media/i2c/asahi-kasei,ak7375.yaml
+@@ -17,6 +17,7 @@ properties:
+   compatible:
+     enum:
+       - asahi-kasei,ak7345
++      - asahi-kasei,ak7371
+       - asahi-kasei,ak7375
+ 
+   reg:
+diff --git a/drivers/media/i2c/ak7375.c b/drivers/media/i2c/ak7375.c
+index f6933fa08..cfa8ff9c0 100644
+--- a/drivers/media/i2c/ak7375.c
++++ b/drivers/media/i2c/ak7375.c
+@@ -53,6 +53,21 @@ static const struct ak73xx_chipdef ak7345_cdef = {
+ 	.power_delay_us	= 20000,
+ };
+ 
++static const struct ak73xx_chipdef ak7371_cdef = {
++	.reg_position	= 0x0,
++	.reg_cont	= 0x2,
++	.shift_pos	= 7,	/* 9 bits position values, need to << 7 */
++	.mode_active	= 0x0,
++	.mode_standby	= 0x20,
++	.has_standby	= true,
++	.focus_pos_max	= 511,
++	.focus_default	= 100,	/* S8 rear camera: room distance */
++	.focus_steps	= 1,
++	.ctrl_steps	= 16,
++	.ctrl_delay_us	= 1000,
++	.power_delay_us	= 20000,
++};
++
+ static const struct ak73xx_chipdef ak7372_cdef = {
+ 	.reg_position	= 0x0,
+ 	.reg_cont	= 0x2,
+@@ -349,6 +364,7 @@ static int __maybe_unused ak7375_vcm_resume(struct device *dev)
+ 
+ static const struct of_device_id ak7375_of_table[] = {
+ 	{ .compatible = "asahi-kasei,ak7345", .data = &ak7345_cdef, },
++	{ .compatible = "asahi-kasei,ak7371", .data = &ak7371_cdef, },
+ 	{ .compatible = "asahi-kasei,ak7372", .data = &ak7372_cdef, },
+ 	{ .compatible = "asahi-kasei,ak7375", .data = &ak7375_cdef, },
+ 	{ /* sentinel */ }
