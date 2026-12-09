@@ -1,7 +1,7 @@
 From a8fba9a7f44926985da797d8bcb9c9b1bd1773b0 Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Wed, 9 Dec 2026 19:23:26 +0200
-Subject: [PATCH 67/69] media: rear camera: full resolution (4032x3024)
+Subject: [PATCH 67/72] media: rear camera: full resolution (4032x3024)
 
 - exynos8895-csis: drop the scratch buffer. It was only a placeholder
   DMA address (the DMA is enabled with a real buffer at the first frame

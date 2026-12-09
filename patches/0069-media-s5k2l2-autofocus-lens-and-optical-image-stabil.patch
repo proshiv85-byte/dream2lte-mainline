@@ -1,7 +1,7 @@
 From 285eb929eb0bc5ec271e93863b8a414af8bcbb72 Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Wed, 9 Dec 2026 19:23:26 +0200
-Subject: [PATCH 69/69] media: s5k2l2: autofocus lens and optical image
+Subject: [PATCH 69/72] media: s5k2l2: autofocus lens and optical image
  stabilization
 
 The AF actuator (AK7371, 0x0c) and the OIS controller (Rumba S4 MCU,

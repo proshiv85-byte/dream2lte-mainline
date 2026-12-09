@@ -1,0 +1,86 @@
+From 0b3aeaea1f1f35392f2e09af81e21d599337345b Mon Sep 17 00:00:00 2001
+From: proshiv85-byte <proshiv85@gmail.com>
+Date: Wed, 9 Dec 2026 20:01:21 +0200
+Subject: [PATCH 70/72] spi: s3c64xx: add the Exynos8895
+
+The Exynos8895's controllers have a 64 byte FIFO with 7-bit level fields
+at bits 15 (RX) and 6 (TX), as in the vendor driver; with the Exynos850
+masks the RX level read is garbage. Add a port config for
+"samsung,exynos8895-spi", which the binding already lists.
+
+Two problems with PIO, found reading a SPI NOR flash:
+
+- The RX FIFO ready interrupt that the IRQ mode for transfers over 32
+  bytes waits for does not come on this SoC: every such transfer timed
+  out. Controllers without DMA channels poll anyway, so poll for those
+  transfers too.
+- The PIO read loop copied as many bytes as the FIFO level said, with no
+  regard for the space left in the buffer: a bad level overran it and
+  corrupted memory. Clamp the copy to the bytes left.
+
+Assisted-by: Claude Opus 5.5 (Anthropic)
+---
+ drivers/spi/spi-s3c64xx.c | 29 ++++++++++++++++++++++++++++-
+ 1 file changed, 28 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/spi/spi-s3c64xx.c b/drivers/spi/spi-s3c64xx.c
+index 8d4120cf9..9977712e3 100644
+--- a/drivers/spi/spi-s3c64xx.c
++++ b/drivers/spi/spi-s3c64xx.c
+@@ -669,6 +669,8 @@ static int s3c64xx_wait_for_pio(struct s3c64xx_spi_driver_data *sdd,
+ 		/* wait for data to be received in the fifo */
+ 		cpy_len = s3c64xx_spi_wait_for_timeout(sdd,
+ 						       (loops ? ms : 0));
++		/* Never more than the buffer takes, whatever the level says */
++		cpy_len = min_t(u32, cpy_len, (u8 *)xfer->rx_buf + xfer->len - buf);
+ 
+ 		switch (sdd->cur_bpw) {
+ 		case 32:
+@@ -841,7 +843,12 @@ static int s3c64xx_spi_transfer_one(struct spi_controller *host,
+ 
+ 	do {
+ 		/* transfer size is greater than 32, change to IRQ mode */
+-		if (!use_dma && xfer->len > S3C64XX_SPI_POLLING_SIZE)
++		/*
++		 * Polling controllers (no DMA channels) poll here too: on the
++		 * Exynos8895 the RX FIFO ready interrupt does not come.
++		 */
++		if (!use_dma && !is_polling(sdd) &&
++		    xfer->len > S3C64XX_SPI_POLLING_SIZE)
+ 			use_irq = true;
+ 
+ 		if (use_irq) {
+@@ -1566,6 +1573,23 @@ static const struct s3c64xx_spi_port_config exynos850_spi_port_config = {
+ 	.quirks		= S3C64XX_SPI_QUIRK_CS_AUTO,
+ };
+ 
++/*
++ * As the Exynos850, but with 7-bit FIFO level fields for the 64-byte FIFOs
++ * (as the vendor kernel's fifo_lvl_mask = 2 * fifosize - 1): the bits above
++ * them are not part of the level.
++ */
++static const struct s3c64xx_spi_port_config exynos8895_spi_port_config = {
++	.fifo_depth	= 64,
++	.rx_fifomask	= GENMASK(21, 15),
++	.tx_fifomask	= GENMASK(12, 6),
++	.tx_st_done	= 25,
++	.clk_div	= 4,
++	.high_speed	= true,
++	.clk_from_cmu	= true,
++	.has_loopback	= true,
++	.quirks		= S3C64XX_SPI_QUIRK_CS_AUTO,
++};
++
+ static const struct s3c64xx_spi_port_config exynosautov9_spi_port_config = {
+ 	/* fifo_lvl_mask is deprecated. Use {rx, tx}_fifomask instead. */
+ 	.fifo_lvl_mask	= { 0x1ff, 0x1ff, 0x7f, 0x7f, 0x7f, 0x7f, 0x1ff, 0x7f,
+@@ -1635,6 +1659,9 @@ static const struct of_device_id s3c64xx_spi_dt_match[] = {
+ 	{ .compatible = "samsung,exynos5433-spi",
+ 			.data = &exynos5433_spi_port_config,
+ 	},
++	{ .compatible = "samsung,exynos8895-spi",
++			.data = &exynos8895_spi_port_config,
++	},
+ 	{ .compatible = "samsung,exynos850-spi",
+ 			.data = &exynos850_spi_port_config,
+ 	},

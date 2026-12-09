@@ -121,11 +121,20 @@ simple pipeline with the software ISP turns them into normal cameras (`cam`,
   mode 0x0002 = 0 still / 5 centering, 0x0000 = 1 start) and stops it at
   stream off; `image_stabilization` control on the sensor subdev.
 - **Full resolution** (4032x3024, sensor mode 0 = 8064x3024 dual-pixel
-  readout, companion config 0) streams, but one green site of each 2x2
-  carries ~8 % of the signal and the other ~2x (their sum is right, R and
-  B match the binned mode): the companion needs the module calibration
-  (the vendor writes ~35 KB from the module ROM into companion memory and
-  sets 0x0044 = 1). Not done yet. The binned 2016x1512 mode is fine.
+  readout, companion config 0) streams. The vendor mode table turns the
+  sensor's staggered WDR on (0x021e = 0x0100), which made one green site
+  of each 2x2 ~1/12 of the other (it takes the long exposure, 0x0226, left
+  at its default); the vendor driver rewrites 0x021e on every exposure
+  change. Off in the table, the greens match.
+- **Module flash** (F-ROM): 4 MB SPI NOR on spi_0 (`/dev/mtd0`), powered by
+  gpe7-7 from the camera I/O rail; answers only while the sensor is powered
+  (`echo on > /sys/bus/i2c/devices/0-002d/power/control`). Reading it needed
+  spi-s3c64xx fixes (Exynos8895 FIFO level masks, polling instead of the
+  RX-ready interrupt, a clamped PIO copy: the old code overran the buffer
+  and crashed the kernel). Header "F12LLJA00VM". Loading its calibration
+  into the companion (LSC grid 0xcd020, PDAF shading 0xccbdc, grasTuning
+  words, 0x0044 = 1; vendor fimc-is-companion_c3.c) was tried: no visible
+  change in shading, half the signal, so it is not done.
 - Brightness check: companion bypass (`api_debug_out` 0x003a = 0x99) passes
   the sensor data through (black level 64 then included).
 - Video node: the CSIS0 node; `media-ctl -p` on the graph with
@@ -190,8 +199,7 @@ simple pipeline with the software ISP turns them into normal cameras (`cam`,
 
 ## Next
 
-- Rear camera: module calibration for the companion (full resolution
-  greens), verifying OIS on a moving phone, the companion's AF/WDR
+- Rear camera: verifying OIS on a moving phone, the companion's AF/WDR
   features; front camera EEPROM calibration
 - Power: the PHY and CSIS are only on while streaming, but the CAM power
   domain stays on all the time (not modelled, like MFC/GPU)

@@ -1,0 +1,61 @@
+From 1c4d439598bc6326909bdebf3224983699dc5b94 Mon Sep 17 00:00:00 2001
+From: proshiv85-byte <proshiv85@gmail.com>
+Date: Wed, 9 Dec 2026 20:01:21 +0200
+Subject: [PATCH 72/72] arm64: dts: exynos8895-dream2lte: rear camera module
+ flash
+
+The rear camera module has a 4 MB SPI NOR flash with its calibration
+data on spi_0, powered through the "F-ROM" load switch (gpe7-7) from the
+camera I/O rail. It only answers while the sensor is powered.
+
+Assisted-by: Claude Opus 5.5 (Anthropic)
+---
+ .../boot/dts/exynos/exynos8895-dream2lte.dts  | 28 +++++++++++++++++++
+ 1 file changed, 28 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts b/arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts
+index 6ff36785d..2ad44e14f 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts
+@@ -136,6 +136,19 @@ sound {
+ 		samsung,speaker-amp = <&speaker_amp>;
+ 	};
+ 
++	/* "F-ROM IO LDO": powers the rear camera module's calibration flash */
++	cam_from_vdd: regulator-cam-from {
++		compatible = "regulator-fixed";
++		regulator-name = "cam-from-1p8";
++		/* the switch is fed from the camera I/O rail */
++		vin-supply = <&cam_vddio>;
++		regulator-min-microvolt = <1800000>;
++		regulator-max-microvolt = <1800000>;
++		gpio = <&gpe7 7 GPIO_ACTIVE_HIGH>;
++		startup-delay-us = <10000>;
++		enable-active-high;
++	};
++
+ 	sd_vmmc: regulator-sd-vmmc {
+ 		compatible = "regulator-fixed";
+ 		regulator-name = "sd-vmmc";
+@@ -503,6 +516,21 @@ rear_ois: ois@24 {
+ 	};
+ };
+ 
++/* The rear camera module's flash: firmware and calibration data */
++&spi_0 {
++	cs-gpios = <&gpc3 1 GPIO_ACTIVE_LOW>;
++	pinctrl-0 = <&spi0_bus &spi0_cs>;
++
++	status = "okay";
++
++	rear_from: flash@0 {
++		compatible = "jedec,spi-nor";
++		reg = <0>;
++		spi-max-frequency = <12500000>;
++		vcc-supply = <&cam_from_vdd>;
++	};
++};
++
+ &spi_1 {
+ 	cs-gpios = <&gpc3 5 GPIO_ACTIVE_LOW>;
+ 	pinctrl-0 = <&spi1_bus &spi1_cs>;

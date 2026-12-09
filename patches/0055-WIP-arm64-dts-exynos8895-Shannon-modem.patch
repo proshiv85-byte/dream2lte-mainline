@@ -1,7 +1,7 @@
 From 4fd9b9d2ea40fcb454b8b7dc28884dfc05651ab3 Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Sun, 29 Nov 2026 03:26:35 +0200
-Subject: [PATCH 55/69] WIP: arm64: dts: exynos8895: Shannon modem
+Subject: [PATCH 55/72] WIP: arm64: dts: exynos8895: Shannon modem
 
 Add the modem node (MCU_IPC mailbox at 0x15b40000 and the CP interrupts)
 to the SoC dtsi, and enable it on dream2lte with the modem_if shared

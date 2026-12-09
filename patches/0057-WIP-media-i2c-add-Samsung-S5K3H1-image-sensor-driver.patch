@@ -1,7 +1,7 @@
 From 9c44d91efcd34894a1c0c0d687095b2f65b3fae5 Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Sun, 29 Nov 2026 10:03:31 +0200
-Subject: [PATCH 57/69] WIP: media: i2c: add Samsung S5K3H1 image sensor driver
+Subject: [PATCH 57/72] WIP: media: i2c: add Samsung S5K3H1 image sensor driver
 
 The S5K3H1 is the 8 MP front camera of the Galaxy S8/S8+. Two modes
 from the Samsung vendor register tables, both 2-lane RAW10 at 30 fps:

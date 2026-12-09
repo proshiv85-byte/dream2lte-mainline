@@ -1,7 +1,7 @@
 From 1b8522eabd682d93a5ea3b4a0b4a20029a5e6ab1 Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Sun, 15 Nov 2026 10:47:51 +0200
-Subject: [PATCH 50/69] WIP: Input: stmfts - sync the MT frame
+Subject: [PATCH 50/72] WIP: Input: stmfts - sync the MT frame
 
 Call input_mt_sync_frame() before input_sync(), which emits BTN_TOUCH:
 without it Android treats the contacts as hovering.
