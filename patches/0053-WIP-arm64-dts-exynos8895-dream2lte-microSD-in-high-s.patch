@@ -1,7 +1,7 @@
 From 863d4f3f0958e5c39c8f32a136daf5fc7466d48f Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Sun, 22 Nov 2026 09:52:11 +0200
-Subject: [PATCH 53/64] WIP: arm64: dts: exynos8895-dream2lte: microSD in
+Subject: [PATCH 53/66] WIP: arm64: dts: exynos8895-dream2lte: microSD in
  high-speed mode
 
 With the data timeout fixed, the card no longer needs the 8 MHz cap:

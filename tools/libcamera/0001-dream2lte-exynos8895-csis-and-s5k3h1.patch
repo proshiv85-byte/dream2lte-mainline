@@ -1,8 +1,8 @@
 diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sensor_helper.cpp
-index 9457d62..a099c44 100644
+index 9457d62..a430706 100644
 --- a/src/ipa/libipa/camera_sensor_helper.cpp
 +++ b/src/ipa/libipa/camera_sensor_helper.cpp
-@@ -542,6 +542,18 @@ public:
+@@ -542,6 +542,30 @@ public:
  };
  REGISTER_CAMERA_SENSOR_HELPER("imx214", CameraSensorHelperImx214)
  
@@ -17,6 +17,18 @@ index 9457d62..a099c44 100644
 +	}
 +};
 +REGISTER_CAMERA_SENSOR_HELPER("s5k3h1", CameraSensorHelperS5k3h1)
++
++class CameraSensorHelperS5k2l2 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperS5k2l2()
++	{
++		/* Behind the 73C3 companion, which subtracts the black level */
++		blackLevel_ = 0;
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 32 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("s5k2l2", CameraSensorHelperS5k2l2)
 +
  class CameraSensorHelperImx219 : public CameraSensorHelper
  {
@@ -34,13 +46,23 @@ index e26f438..4c43e1b 100644
  	{ "intel-ipu6", {}, true },
  	{ "intel-ipu7", {}, true },
 diff --git a/src/libcamera/sensor/camera_sensor_properties.cpp b/src/libcamera/sensor/camera_sensor_properties.cpp
-index 2804315..fb61dea 100644
+index 2804315..c341c44 100644
 --- a/src/libcamera/sensor/camera_sensor_properties.cpp
 +++ b/src/libcamera/sensor/camera_sensor_properties.cpp
-@@ -194,6 +194,22 @@ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sen
+@@ -194,6 +194,32 @@ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sen
  			},
  			.sensorDelays = { },
  		} },
++		{ "s5k2l2", {
++			.unitCellSize = { 1400, 1400 },
++			.testPatternModes = {},
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
++		} },
 +		{ "s5k3h1", {
 +			.unitCellSize = { 1120, 1120 },
 +			.testPatternModes = {

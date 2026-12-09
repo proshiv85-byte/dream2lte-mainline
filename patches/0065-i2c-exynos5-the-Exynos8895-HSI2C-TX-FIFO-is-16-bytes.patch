@@ -1,0 +1,31 @@
+From 5efa854060fdbf16bd0b0dfd457bbf7ed78a3d9c Mon Sep 17 00:00:00 2001
+From: proshiv85-byte <proshiv85@gmail.com>
+Date: Wed, 9 Dec 2026 18:26:13 +0200
+Subject: [PATCH 65/66] i2c: exynos5: the Exynos8895 HSI2C TX FIFO is 16 bytes
+ deep
+
+With a FIFO depth of 64, writes longer than 64 bytes overfill the TX
+FIFO from the almost-empty interrupt and the transfer never completes
+("tx timeout"). The vendor driver fills at most 16 bytes
+(EXYNOS5_FIFO_SIZE); with 16 here, 514 byte bursts to the S5K2L2 camera
+sensor go through. A smaller depth only costs more interrupts on
+controllers that may have a deeper FIFO.
+
+Assisted-by: Claude Opus 5.5 (Anthropic)
+---
+ drivers/i2c/busses/i2c-exynos5.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/i2c/busses/i2c-exynos5.c b/drivers/i2c/busses/i2c-exynos5.c
+index 9c1c5f3c0..3adb456cf 100644
+--- a/drivers/i2c/busses/i2c-exynos5.c
++++ b/drivers/i2c/busses/i2c-exynos5.c
+@@ -242,7 +242,7 @@ static const struct exynos_hsi2c_variant exynosautov9_hsi2c_data = {
+ };
+ 
+ static const struct exynos_hsi2c_variant exynos8895_hsi2c_data = {
+-	.fifo_depth	= 64,
++	.fifo_depth	= 16,
+ 	.hw		= I2C_TYPE_EXYNOS8895,
+ };
+ 

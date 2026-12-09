@@ -1,7 +1,7 @@
 From 634f1fa1f88fd325262cf1290017b6bc3e9504e2 Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Sun, 29 Nov 2026 10:03:31 +0200
-Subject: [PATCH 60/64] WIP: arm64: dts: exynos8895: front camera
+Subject: [PATCH 60/66] WIP: arm64: dts: exynos8895: front camera
 
 Add the CSIS1 node (with the ACPM camera DVFS clocks) to the SoC dtsi.
 On dream2lte enable the S2MPB02 camera PMIC (hsi2c_25), the S5K3H1

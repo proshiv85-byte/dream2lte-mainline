@@ -1,11 +1,13 @@
 # Cameras
 
-State 2026-11-29: the **front camera** (Samsung S5K3H1, 8 MP) works as a raw
-(Bayer) camera: 3264x2448 and 1632x1224 at 30 fps through the CSIS1 MIPI
-receiver and its own small write DMA, no ISP involved. libcamera's simple
-pipeline with the software ISP turns that into a normal camera (`cam`,
-GStreamer `libcamerasrc`, PipeWire). The rear camera is not supported (see
-below).
+State 2026-12-09: both cameras work as raw (Bayer) cameras through the CSIS
+MIPI receivers and their own small write DMA, no ISP involved. libcamera's
+simple pipeline with the software ISP turns them into normal cameras (`cam`,
+`qcam`, GStreamer `libcamerasrc`, PipeWire):
+
+- **front**: Samsung S5K3H1, 8 MP, 3264x2448 and 1632x1224 at 30 fps (CSIS1)
+- **rear**: Samsung S5K2L2, 12 MP dual pixel, behind the 73C3 companion
+  chip, 2016x1512 at 30 fps (CSIS0), see [Rear camera](#rear-camera)
 
 ## Hardware
 
@@ -32,8 +34,7 @@ below).
   1 = through the 73C3 companion chip. The vendor full-resolution table
   sets 1; the driver always writes 0.
 - Rear camera (S5K2L2 or IMX333 + OIS, 12 MP dual pixel) goes through the
-  **73C3 companion** (preprocessor), which needs its firmware over SPI and
-  its own setup. Not attempted.
+  **73C3 companion** (preprocessor), see [Rear camera](#rear-camera).
 
 ## CSIS v5.0 notes (what it took)
 
@@ -71,6 +72,52 @@ below).
   muxes) is not needed for DMA capture; `CAM_USER_CON1` stays at its reset
   value.
 
+## Rear camera
+
+- This unit: **S5K2L2** (chip ID 0x20c2, rev 0xa3) at 0x2d and the **73C3
+  companion** (ID 0x73c3) at 0x3d, both on `hsi2c_1`; AK7371 AF (0x0c) and
+  OIS (0x24) on `hsi2c_2` (not driven yet). Sensor MCLK0, companion MCLK2;
+  resets: sensor gpc0-4, companion gpc1-1, OIS gpe6-0 (active low). All
+  rails from the S2MPB02 (LDO1-4, 7-9, 11, 12, 14, 15, 17 and BUCK2).
+- Path: sensor -> companion -> **CSIS0** (0x12ca0000, CSIS v5), 4 lanes at
+  2145 Mbps. The companion sends the image on VC0 RAW10 and statistics on
+  VC1 (RAW10) and VC0 (user data 0x30): CSIS0 interleaves by VC + DT.
+- Companion bring-up as the vendor kernel (CONFIG_USE_DIRECT_IS_CONTROL):
+  firmware `companion_fw_2l2_3h1.bin` (from VENDOR, in /usr/lib/firmware)
+  over `spi_1` in 28-byte chunks (longer SPI transfers time out), ARM
+  reset + go, then **0x0044 = 0** ("no M2M calibration data" - without it
+  the firmware streams but never takes a frame), the master setfile writes
+  (0x6800 = 0, 0x0008 = 1, over SPI), then config index (7 = 2016x1512,
+  matching the sensor's mode 7 of setB), WDR/PDAF/AF statistics off,
+  change config, stream enable. The companion frame counter (0x0050)
+  counts the frames it takes.
+- Power: the sensor and the companion share `hsi2c_1` and each needs the
+  other powered: an unpowered sensor holds the bus down (companion chip ID
+  reads 0), and the sensor does not answer while the companion is off or in
+  reset. The companion driver also holds the sensor's three main rails;
+  the sensor driver keeps the companion (the far end of its endpoint)
+  runtime-resumed while it is on, and defers its probe until the companion
+  is bound.
+- **HSI2C FIFO**: the sensor tables use 514-byte burst writes. Mainline
+  `i2c-exynos5` gave the Exynos8895 HSI2C a 64-byte FIFO; the real one (as
+  the vendor driver uses it) takes 16, longer writes overfill it and time
+  out. Fixed to 16 (affects every HSI2C bus, only costs interrupts).
+- **CSIS0 storage**: packet storage on CSIS v5 keeps only one pixel in four
+  (one byte of every 5-byte RAW10 group). The vendor uses legacy storage
+  with PACK12, which packs 10-bit pixels into 12 bits (no V4L2 format).
+  Legacy storage without PACK12 writes one pixel per 16 bits, i.e.
+  `V4L2_PIX_FMT_SGRBG10` (stride `ALIGN(width * 2, 16)`), which libcamera's
+  soft ISP reads. Bayer order GRBG. The companion has already subtracted
+  the black level (pixel values go down to 0).
+- DVFS: CSIS0 sets the camera levels 690000 / 690000 while streaming (the
+  front levels give a FIFO error on every frame at 4 x 2145 Mbps).
+- Video node: the CSIS0 node; `media-ctl -p` on the graph with
+  `s5c73c3` finds it (the numbering depends on probe order).
+
+      V=$(for m in /dev/media*; do media-ctl -d $m -p | grep -q s5c73c3 && media-ctl -d $m -e exynos8895-csis; done)
+      v4l2-ctl -d $V -v width=2016,height=1512,pixelformat=BA10 \
+          --stream-mmap --stream-skip=10 --stream-count=1 --stream-to=frame.raw
+
 ## Kernel pieces
 
 - `drivers/media/i2c/ak7375.c`: AK7372 entry (fixed power-up focus).
@@ -82,16 +129,23 @@ below).
   Native Bayer order GRBG.
 - `drivers/media/platform/samsung/exynos8895-csis/`: CSIS + D-PHY + DMA as a
   media controller centric capture device (`exynos8895-csis`, video node
-  linked to the sensor subdev). Only CSIS1 is described (the variant data
-  has the PHY isolation/reset bits).
+  linked to the sensor subdev). CSIS0 and CSIS1 variants (PHY isolation and
+  reset bits, interleave mode, storage mode, DVFS levels).
+- `drivers/media/i2c/s5k2l2.c`: rear sensor driver (vendor setB tables),
+  exposure, analogue gain (32 = 1x, 32..512), vblank.
+- `drivers/media/spi/s5c73c3.c`: the 73C3 companion as a bridge subdev
+  between the sensor and CSIS0 (firmware over SPI, registers over I2C).
+- `drivers/i2c/busses/i2c-exynos5.c`: Exynos8895 HSI2C FIFO depth 16.
 
 ## User space
 
 - libcamera 0.7.2 with three small additions (patch in
   [`tools/libcamera/`](../tools/libcamera)): `exynos8895-csis` in the simple
   pipeline's device list (with the software ISP), a camera sensor helper
-  for `s5k3h1` (black level 64, gain = code / 32) and its sensor properties
-  (1.12 µm pixels, test pattern modes). Built natively on the phone.
+  for `s5k3h1` (black level 64, gain = code / 32) and `s5k2l2` (black
+  level 0, behind the companion; gain = code / 32), and their sensor
+  properties (1.12 / 1.4 µm pixels). Built natively on the phone
+  (`QCAM=enabled` also builds the `qcam` viewer).
 - dma-buf heaps (`/dev/dma_heap/*`) for the software ISP: kernel config +
   udev rule [`rootfs/70-dma-heap.rules`](../rootfs/70-dma-heap.rules)
   (group `video`).
@@ -109,6 +163,7 @@ below).
 
 - Real autofocus (libcamera's simple pipeline/soft IPA have none; a
   contrast AF algorithm would be needed), the EEPROM calibration data
-- Rear camera through the 73C3 companion
+- Rear camera: full resolution (4032x3024, companion config 0), autofocus
+  (AK7371) and OIS, the companion's AF/WDR features
 - Power: the PHY and CSIS are only on while streaming, but the CAM power
   domain stays on all the time (not modelled, like MFC/GPU)
