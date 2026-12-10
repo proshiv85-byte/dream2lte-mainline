@@ -1,0 +1,170 @@
+dream2lte: software ISP white balance without clipped pixels
+
+Grey world summed every pixel; clipped ones read R = G = B whatever the
+light and pulled the gains to 1. In a dark room lit by bright PC fans
+the gains fell to R/B 0.92 (raw neutral there needs R ~1.6): the whole
+picture went green, and so did the glow around the lights. The CPU
+statistics now also sum the pixels with no channel near clipping (and
+count them), and the AWB uses those unless most of the image is
+clipped. Red and blue gains never go below green's: green is the most
+sensitive channel, no white light needs that.
+
+diff --git a/include/libcamera/internal/software_isp/swisp_stats.h b/include/libcamera/internal/software_isp/swisp_stats.h
+index 249e5c6..65879a6 100644
+--- a/include/libcamera/internal/software_isp/swisp_stats.h
++++ b/include/libcamera/internal/software_isp/swisp_stats.h
+@@ -31,6 +31,15 @@ struct SwIspStats {
+ 	 * \brief Sums of colour channels of all the sampled pixels
+ 	 */
+ 	RGB<uint64_t> sum_;
++	/**
++	 * \brief Sums of colour channels of the sampled pixels with no channel
++	 *        near clipping (for the white balance)
++	 */
++	RGB<uint64_t> sumUnclipped_;
++	/**
++	 * \brief Number of the sampled pixels in sumUnclipped_
++	 */
++	uint64_t countUnclipped_;
+ 	/**
+ 	 * \brief Number of bins in the yHistogram
+ 	 */
+diff --git a/src/ipa/simple/algorithms/awb.cpp b/src/ipa/simple/algorithms/awb.cpp
+index 05155c8..a02d41f 100644
+--- a/src/ipa/simple/algorithms/awb.cpp
++++ b/src/ipa/simple/algorithms/awb.cpp
+@@ -7,6 +7,8 @@
+ 
+ #include "awb.h"
+ 
++#include <algorithm>
++
+ #include <numeric>
+ #include <stdint.h>
+ 
+@@ -63,15 +65,24 @@ void Awb::process(IPAContext &context,
+ 	 * would be off if they were computed from the whole brightness range
+ 	 * rather than from the sensor range.
+ 	 */
+-	const uint64_t nPixels = std::accumulate(
++	/*
++	 * dream2lte: only pixels with no channel near clipping. Clipped pixels
++	 * read R = G = B, neutral whatever the light, and pull the gains to 1:
++	 * a dark room with bright lights went green, and so did the glow
++	 * around the lights. Fall back to all pixels if most are clipped.
++	 */
++	const uint64_t nAll = std::accumulate(
+ 		histogram.begin(), histogram.end(), uint64_t(0));
++	const bool unclipped = stats->countUnclipped_ * 4 >= nAll;
++	const uint64_t nPixels = unclipped ? stats->countUnclipped_ : nAll;
++	const RGB<uint64_t> &sums = unclipped ? stats->sumUnclipped_ : stats->sum_;
+ 	const uint64_t offset = blackLevel * nPixels;
+ 	const uint64_t minValid = 1;
+ 	/*
+ 	 * Make sure the sums are at least minValid, while preventing unsigned
+ 	 * integer underflow.
+ 	 */
+-	const RGB<uint64_t> sum = stats->sum_.max(offset + minValid) - offset;
++	const RGB<uint64_t> sum = sums.max(offset + minValid) - offset;
+ 
+ 	/*
+ 	 * Calculate red and blue gains for AWB.
+@@ -84,6 +95,16 @@ void Awb::process(IPAContext &context,
+ 		sum.b() <= sum.g() / 4 ? 4.0f : static_cast<float>(sum.g()) / sum.b(),
+ 	} };
+ 
++	/*
++	 * dream2lte: green is the most sensitive channel, no white light needs
++	 * a red or blue gain below green's. Grey world gives them under
++	 * coloured light (a dark room lit by pink PC fans: 0.92), which
++	 * turned the whole picture green, and clipped highlights too (raw
++	 * white became R = B = 0.92 < G, the green halo around lights).
++	 */
++	gains.r() = std::max(gains.r(), 1.0f);
++	gains.b() = std::max(gains.b(), 1.0f);
++
+ 	RGB<double> rgbGains{ { 1 / gains.r(), 1 / gains.g(), 1 / gains.b() } };
+ 	context.activeState.awb.temperatureK = estimateCCT(rgbGains);
+ 	metadata.set(controls::ColourTemperature, context.activeState.awb.temperatureK);
+diff --git a/src/libcamera/software_isp/swstats_cpu.cpp b/src/libcamera/software_isp/swstats_cpu.cpp
+index dfaf691..6aa5f3a 100644
+--- a/src/libcamera/software_isp/swstats_cpu.cpp
++++ b/src/libcamera/software_isp/swstats_cpu.cpp
+@@ -11,6 +11,7 @@
+ 
+ #include "libcamera/internal/software_isp/swstats_cpu.h"
+ 
++#include <algorithm>
+ #include <cstdlib>
+ 
+ #include <libcamera/base/log.h>
+@@ -179,12 +180,22 @@ static constexpr unsigned int kBlueYMul = 29; /* 0.114 * 256 */
+                                           \
+ 	uint64_t sumR = 0;                \
+ 	uint64_t sumG = 0;                \
+-	uint64_t sumB = 0;
++	uint64_t sumB = 0;                \
++	uint64_t sumUR = 0;               \
++	uint64_t sumUG = 0;               \
++	uint64_t sumUB = 0;               \
++	uint64_t countU = 0;
+ 
+ #define SWSTATS_ACCUMULATE_LINE_STATS(div) \
+ 	sumR += r;                         \
+ 	sumG += g;                         \
+ 	sumB += b;                         \
++	if (std::max({ r, g, b }) < 250 * (div)) { \
++		sumUR += r;                \
++		sumUG += g;                \
++		sumUB += b;                \
++		countU++;                  \
++	}                                  \
+                                            \
+ 	yVal = r * kRedYMul;               \
+ 	yVal += g * kGreenYMul;            \
+@@ -194,7 +205,11 @@ static constexpr unsigned int kBlueYMul = 29; /* 0.114 * 256 */
+ #define SWSTATS_FINISH_LINE_STATS() \
+ 	stats.sum_.r() += sumR;     \
+ 	stats.sum_.g() += sumG;     \
+-	stats.sum_.b() += sumB;
++	stats.sum_.b() += sumB;     \
++	stats.sumUnclipped_.r() += sumUR; \
++	stats.sumUnclipped_.g() += sumUG; \
++	stats.sumUnclipped_.b() += sumUB; \
++	stats.countUnclipped_ += countU;
+ 
+ void SwStatsCpu::statsBGGR8Line0(const uint8_t *src[], SwIspStats &stats)
+ {
+@@ -453,6 +468,8 @@ void SwStatsCpu::startFrame(uint32_t frame)
+ 
+ 	for (auto &s : stats_) {
+ 		s.sum_ = RGB<uint64_t>({ 0, 0, 0 });
++		s.sumUnclipped_ = RGB<uint64_t>({ 0, 0, 0 });
++		s.countUnclipped_ = 0;
+ 		s.yHistogram.fill(0);
+ 		s.sharpness = 0;
+ 		s.noise = 0;
+@@ -472,11 +489,15 @@ void SwStatsCpu::finishFrame(uint32_t frame, uint32_t bufferId)
+ 
+ 	if (valid) {
+ 		sharedStats_->sum_ = RGB<uint64_t>({ 0, 0, 0 });
++		sharedStats_->sumUnclipped_ = RGB<uint64_t>({ 0, 0, 0 });
++		sharedStats_->countUnclipped_ = 0;
+ 		sharedStats_->yHistogram.fill(0);
+ 		sharedStats_->sharpness = 0;
+ 		sharedStats_->noise = 0;
+ 		for (const auto &s : stats_) {
+ 			sharedStats_->sum_ += s.sum_;
++			sharedStats_->sumUnclipped_ += s.sumUnclipped_;
++			sharedStats_->countUnclipped_ += s.countUnclipped_;
+ 			sharedStats_->sharpness += s.sharpness;
+ 			sharedStats_->noise += s.noise;
+ 			for (unsigned int j = 0; j < SwIspStats::kYHistogramSize; j++)
+@@ -484,6 +505,7 @@ void SwStatsCpu::finishFrame(uint32_t frame, uint32_t bufferId)
+ 		}
+ 
+ 		sharedStats_->sum_ >>= sumShift_;
++		sharedStats_->sumUnclipped_ >>= sumShift_;
+ 	}
+ 
+ 	sharedStats_->valid = valid;

@@ -271,6 +271,27 @@ simple pipeline with the software ISP turns them into normal cameras (`cam`,
   (user: "MUCH better"). Open: in the dark, grey-world AWB gave R/B
   gains < 1 under the pink PC fans -> whole picture green and clipped
   lights green (the halo comes back when exposure/AWB go wrong).
+  Patch 0006 (2026-12-10): AWB sums only unclipped pixels (clipped ones
+  read neutral and pulled the gains to 1) and R/B gains >= 1. Same PC
+  scene, lights off: gains 0.92/0.92 -> 1.51/1.13, fans pinkish white,
+  no green ring; the darkest shadows still lean slightly green (22,28,26).
+
+- **Exposure still not right (open, user 2026-12-10, "still bad")**.
+  No swinging since 0005, but the user is not happy with the result.
+  Ideas for next time:
+  - Get specifics first: too dark / too bright / slow, which scenes.
+    Capture frames + `IPASoftExposure:DEBUG` (`cam -c 1 ... --file`;
+    ignore the bogus `...-065511.ppm` file cam writes at the end).
+  - The target is the MSV of a 5-bin histogram of *linear* Y (optimum
+    2.5): it has no notion of the gamma/contrast applied later; a
+    mid-grey target in linear light (~0.18 after black level) is the
+    usual choice (RPi: weighted mean Y target ~0.16 + quantile limits).
+  - The top-10 % highlight limit (0.9 of range) may darken scenes with
+    big bright areas too much; RPi's "normal" mode only has a lower
+    bound (top 2 % >= 0.5) and lets lights clip.
+  - Centre-weighted metering (the vendor ISP meters the centre).
+  - Measure the rear's real control delay (step exposure, watch the
+    frame mean) instead of the hold-off guess.
 
 - Rear camera: verifying OIS on a moving phone, the companion's AF/WDR
   features; front camera EEPROM calibration
