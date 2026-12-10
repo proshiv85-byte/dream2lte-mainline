@@ -1,7 +1,7 @@
 From 0ae7038522ad2ad9bf0410fc8c91707e38b769a5 Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Wed, 9 Dec 2026 23:43:28 +0200
-Subject: [PATCH 73/74] power: reset: reboot-mode: an empty command is a normal
+Subject: [PATCH 73/78] power: reset: reboot-mode: an empty command is a normal
  reboot
 
 Android's init reboots to the system with LINUX_REBOOT_CMD_RESTART2 and

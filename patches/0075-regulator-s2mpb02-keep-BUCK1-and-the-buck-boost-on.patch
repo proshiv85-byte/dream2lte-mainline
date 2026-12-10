@@ -1,0 +1,102 @@
+From 96c37d1112354bbd027a573272c537a63b38f482 Mon Sep 17 00:00:00 2001
+From: proshiv85-byte <proshiv85@gmail.com>
+Date: Thu, 10 Dec 2026 20:38:45 +0200
+Subject: [PATCH 75/78] regulator: s2mpb02: keep BUCK1 and the buck-boost on
+
+BUCK1 and the buck-boost supply the S2MPB02's LDOs. The vendor kernel
+keeps them always on, and the driver relied on them being on at boot.
+An Android (AOSP 17) kernel left them off; the S2MPB02 keeps that across
+a warm reset, and no camera answered: the LDOs were enabled but had no
+input. Register both as on/off regulators so the board DT can mark them
+always on.
+
+Assisted-by: Claude Opus 5.5 (Anthropic)
+---
+ drivers/regulator/s2mpb02-regulator.c | 44 ++++++++++++++++++++++++++-
+ 1 file changed, 43 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/regulator/s2mpb02-regulator.c b/drivers/regulator/s2mpb02-regulator.c
+index 483b30ae8..1a3d2979c 100644
+--- a/drivers/regulator/s2mpb02-regulator.c
++++ b/drivers/regulator/s2mpb02-regulator.c
+@@ -4,7 +4,8 @@
+  *
+  * The S2MPB02 powers the camera modules of Exynos phones (Galaxy S8 and
+  * others). It has two bucks, a buck-boost, 18 LDOs and a flash LED driver;
+- * this driver handles the LDOs and BUCK2 (the rear camera's companion chip).
++ * this driver handles the LDOs, BUCK2 (the rear camera's companion chip),
++ * and BUCK1 and the buck-boost, which supply the LDOs (on/off only).
+  *
+  * Register layout from the Samsung vendor kernel (s2mpb02-private.h).
+  */
+@@ -17,8 +18,10 @@
+ #include <linux/regulator/of_regulator.h>
+ 
+ #define S2MPB02_REG_ID			0x00
++#define S2MPB02_REG_B1CTRL1		0x0b	/* enable */
+ #define S2MPB02_REG_B2CTRL1		0x0d	/* enable */
+ #define S2MPB02_REG_B2CTRL2		0x0e	/* voltage */
++#define S2MPB02_REG_BB1CTRL1		0x0f	/* enable */
+ #define S2MPB02_REG_L1CTRL		0x1e	/* LDOn: 0x1d + n */
+ #define S2MPB02_REG_MAX			0x4f
+ 
+@@ -46,6 +49,12 @@ static const struct regulator_ops s2mpb02_ldo_ops = {
+ 	.set_voltage_time_sel	= regulator_set_voltage_time_sel,
+ };
+ 
++static const struct regulator_ops s2mpb02_switch_ops = {
++	.is_enabled		= regulator_is_enabled_regmap,
++	.enable			= regulator_enable_regmap,
++	.disable		= regulator_disable_regmap,
++};
++
+ #define S2MPB02_LDO(_n, _step) {					\
+ 	.name		= "ldo" #_n,					\
+ 	.of_match	= of_match_ptr("ldo" #_n),			\
+@@ -106,6 +115,29 @@ static const struct regulator_desc s2mpb02_buck2 = {
+ 	.ramp_delay	= 12000,
+ };
+ 
++/*
++ * BUCK1 (1.3 V) and the buck-boost feed the LDOs. The vendor kernel keeps
++ * them always on, but an Android kernel can leave them off across a warm
++ * reset, and then no camera answers. Only their enable is handled here.
++ */
++#define S2MPB02_SWITCH(_name, _id, _reg) {				\
++	.name		= _name,					\
++	.of_match	= of_match_ptr(_name),				\
++	.regulators_node = of_match_ptr("regulators"),			\
++	.id		= (_id),					\
++	.ops		= &s2mpb02_switch_ops,				\
++	.type		= REGULATOR_VOLTAGE,				\
++	.owner		= THIS_MODULE,					\
++	.enable_reg	= (_reg),					\
++	.enable_mask	= S2MPB02_BUCK_ENABLE_MASK,			\
++	.enable_time	= S2MPB02_BUCK_ENABLE_TIME_US,			\
++}
++
++static const struct regulator_desc s2mpb02_switches[] = {
++	S2MPB02_SWITCH("buck1", S2MPB02_NUM_LDOS + 1, S2MPB02_REG_B1CTRL1),
++	S2MPB02_SWITCH("bb", S2MPB02_NUM_LDOS + 2, S2MPB02_REG_BB1CTRL1),
++};
++
+ static const struct regmap_config s2mpb02_regmap_config = {
+ 	.reg_bits = 8,
+ 	.val_bits = 8,
+@@ -133,6 +165,16 @@ static int s2mpb02_probe(struct i2c_client *client)
+ 	config.dev = dev;
+ 	config.regmap = regmap;
+ 
++	/* first: the LDOs' supplies */
++	for (i = 0; i < ARRAY_SIZE(s2mpb02_switches); i++) {
++		rdev = devm_regulator_register(dev, &s2mpb02_switches[i],
++					       &config);
++		if (IS_ERR(rdev))
++			return dev_err_probe(dev, PTR_ERR(rdev),
++					     "failed to register %s\n",
++					     s2mpb02_switches[i].name);
++	}
++
+ 	for (i = 0; i < S2MPB02_NUM_LDOS; i++) {
+ 		rdev = devm_regulator_register(dev, &s2mpb02_ldos[i], &config);
+ 		if (IS_ERR(rdev))

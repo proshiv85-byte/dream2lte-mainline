@@ -1,7 +1,7 @@
 From 204c73b640227ecfceaafcd1fabb5ed97b1b9808 Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Sun, 29 Nov 2026 10:03:31 +0200
-Subject: [PATCH 59/74] WIP: media: samsung: add Exynos8895 CSIS raw capture
+Subject: [PATCH 59/78] WIP: media: samsung: add Exynos8895 CSIS raw capture
  driver
 
 The MIPI CSI-2 receivers (CSIS v5.0) of the Exynos8895 camera block each

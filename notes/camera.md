@@ -29,6 +29,11 @@ simple pipeline with the software ISP turns them into normal cameras (`cam`,
   LDO5 1.05 V (core), LDO6 1.8 V (I/O), LDO13 2.8 V (analog), LDO16 2.8 V
   (AF). LDOn control register 0x1d+n: bit 7 enable, bits 6:0 voltage
   (LDO1-5: 600 mV + 12.5 mV steps, LDO6-18: 25 mV steps).
+  BUCK1 (0x0b) and the buck-boost (0x0f), enable bits 7:6 = 11, feed the
+  LDOs. They must be on: an AOSP 17 kernel left them at 0x58 (off), the
+  chip keeps that over warm resets, and then neither camera answered (front
+  NACK, companion id 0) although the LDO enable bits were set. The driver
+  now registers them and the DT keeps them always on.
 - The sensor has an output switch, register 0x3092: 0 = straight to the AP,
   1 = through the 73C3 companion chip. The vendor full-resolution table
   sets 1; the driver always writes 0.
@@ -147,7 +152,10 @@ simple pipeline with the software ISP turns them into normal cameras (`cam`,
 ## Kernel pieces
 
 - `drivers/media/i2c/ak7375.c`: AK7372 (front) and AK7371 (rear) entries.
-- `drivers/regulator/s2mpb02-regulator.c`: S2MPB02 LDOs (new).
+- `drivers/regulator/s2mpb02-regulator.c`: S2MPB02 LDOs, BUCK2, and
+  BUCK1/buck-boost as always-on switches (new).
+- The companion's chip id read can return 0 early in boot (around the
+  ACPM plugin load): the probe retries, then defers.
 - `drivers/media/i2c/s5k3h1.c`: sensor driver (CCI, s5k3m5 style), modes
   3264x2448 (link 736.65 MHz) and 1632x1224 (2x2 binned/scaled, link 359.65
   MHz) from the vendor tables, exposure (0x0202), analogue gain (0x0204,

@@ -1,0 +1,49 @@
+From 0ad1896e2d2e524911ae49dab29e6eca66908b38 Mon Sep 17 00:00:00 2001
+From: proshiv85-byte <proshiv85@gmail.com>
+Date: Thu, 10 Dec 2026 20:38:45 +0200
+Subject: [PATCH 77/78] media: s5c73c3: retry the chip id read, then defer
+
+Early in boot (around the ACPM DVFS plugin load) the companion sometimes
+reads chip id 0 and the rear camera was lost until a manual rebind. Try
+three times with a power cycle, then defer the probe.
+
+Assisted-by: Claude Opus 5.5 (Anthropic)
+---
+ drivers/media/spi/s5c73c3.c | 23 ++++++++++++++++++-----
+ 1 file changed, 18 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/media/spi/s5c73c3.c b/drivers/media/spi/s5c73c3.c
+index e4188758f..b93a5b5ee 100644
+--- a/drivers/media/spi/s5c73c3.c
++++ b/drivers/media/spi/s5c73c3.c
+@@ -579,12 +579,25 @@ static int c73c3_probe(struct spi_device *spi)
+ 	if (ret)
+ 		goto err_ctrls;
+ 
+-	/* Check that the chip is there */
+-	ret = c73c3_power_on(dev);
+-	if (ret)
++	/*
++	 * Check that the chip is there. Early in boot it sometimes does not
++	 * answer yet (id 0): try again, then later through deferred probe.
++	 */
++	for (i = 0; i < 3; i++) {
++		ret = c73c3_power_on(dev);
++		if (ret)
++			goto err_subdev;
++		id = 0;
++		c73c3_read16(c, C73C3_REG_CHIP_ID, &id);
++		c73c3_power_off(dev);
++		if (id)
++			break;
++		msleep(50);
++	}
++	if (!id) {
++		ret = dev_err_probe(dev, -EPROBE_DEFER, "no answer yet\n");
+ 		goto err_subdev;
+-	c73c3_read16(c, C73C3_REG_CHIP_ID, &id);
+-	c73c3_power_off(dev);
++	}
+ 	if (id != C73C3_CHIP_ID) {
+ 		ret = dev_err_probe(dev, -ENODEV, "chip id 0x%04x\n", id);
+ 		goto err_subdev;

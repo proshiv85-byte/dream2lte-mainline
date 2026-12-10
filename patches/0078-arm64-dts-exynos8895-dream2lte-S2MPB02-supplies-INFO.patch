@@ -1,0 +1,61 @@
+From 1d2005e220f11d55a47a6337b8d543adb02c58da Mon Sep 17 00:00:00 2001
+From: proshiv85-byte <proshiv85@gmail.com>
+Date: Thu, 10 Dec 2026 20:38:45 +0200
+Subject: [PATCH 78/78] arm64: dts: exynos8895-dream2lte: S2MPB02 supplies,
+ INFORM2 on reboot
+
+- Mark the S2MPB02's BUCK1 and buck-boost always on: they feed the
+  camera LDOs.
+- S-Boot boots to off-mode charging after a reboot with a charger
+  plugged in unless INFORM2 holds 0x12345678 (the vendor kernel's "LPM
+  mode prevention"). Write it on every reboot with a second reboot-mode
+  node; it worked before only while an older Android had left it there.
+
+Assisted-by: Claude Opus 5.5 (Anthropic)
+---
+ .../boot/dts/exynos/exynos8895-dream2lte.dts  | 25 +++++++++++++++++++
+ 1 file changed, 25 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts b/arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts
+index 2ad44e14f..caf70c670 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8895-dream2lte.dts
+@@ -603,6 +603,17 @@ pmic@59 {
+ 		reg = <0x59>;
+ 
+ 		regulators {
++			/* supply the LDOs */
++			buck1 {
++				regulator-name = "s2mpb02_buck1";
++				regulator-always-on;
++			};
++
++			bb {
++				regulator-name = "s2mpb02_bb";
++				regulator-always-on;
++			};
++
+ 			comp_core08: buck2 {
+ 				regulator-name = "vddd_core_0p8_comp";
+ 				regulator-min-microvolt = <800000>;
+@@ -1122,6 +1133,20 @@ reboot-mode {
+ 		mode-download = <0x12345671>;
+ 		mode-recovery = <0x12345674>;
+ 	};
++
++	/*
++	 * And from INFORM2 whether this is a reboot: without 0x12345678
++	 * there and with a charger plugged in, it boots to off-mode charging
++	 * (the vendor kernel's "LPM mode prevention", sec_reboot.c).
++	 */
++	reboot-mode-inform2 {
++		compatible = "syscon-reboot-mode";
++		offset = <0x808>;
++		mode-normal = <0x12345678>;
++		mode-bootloader = <0x12345678>;
++		mode-download = <0x12345678>;
++		mode-recovery = <0x12345678>;
++	};
+ };
+ 
+ &pinctrl_fsys0 {

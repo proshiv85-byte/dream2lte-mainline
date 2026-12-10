@@ -1,0 +1,51 @@
+From 21a7504f5279f088d45378a9b3a204b9efbd6fe8 Mon Sep 17 00:00:00 2001
+From: proshiv85-byte <proshiv85@gmail.com>
+Date: Thu, 10 Dec 2026 20:38:45 +0200
+Subject: [PATCH 76/78] power: reset: reboot-mode: allow a second instance of a
+ driver
+
+The class device of a reboot mode driver is named after the driver, so
+a second syscon-reboot-mode node (a board whose bootloader reads two
+reason registers) fails to probe with a duplicate name. Name the second
+instance after its device; a single instance keeps the driver's name.
+
+Assisted-by: Claude Opus 5.5 (Anthropic)
+---
+ drivers/power/reset/reboot-mode.c | 16 ++++++++++++++--
+ 1 file changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/power/reset/reboot-mode.c b/drivers/power/reset/reboot-mode.c
+index 9fa5cb181..f58861f27 100644
+--- a/drivers/power/reset/reboot-mode.c
++++ b/drivers/power/reset/reboot-mode.c
+@@ -125,6 +125,8 @@ static int reboot_mode_create_device(struct reboot_mode_driver *reboot)
+ 	struct reboot_mode_sysfs_data *priv;
+ 	struct mode_info *sysfs_info;
+ 	struct mode_info *info;
++	struct device *dev;
++	const char *name;
+ 	int ret;
+ 
+ 	priv = kzalloc_obj(*priv);
+@@ -150,9 +152,19 @@ static int reboot_mode_create_device(struct reboot_mode_driver *reboot)
+ 		list_add_tail(&sysfs_info->list, &priv->head);
+ 	}
+ 
++	/*
++	 * Named after the driver; a second instance of the same driver (a
++	 * board with two reason registers) is named after its device.
++	 */
++	name = reboot->dev->driver->name;
++	dev = class_find_device_by_name(&reboot_mode_class, name);
++	if (dev) {
++		put_device(dev);
++		name = dev_name(reboot->dev);
++	}
++
+ 	priv->reboot_mode_device = device_create(&reboot_mode_class, NULL, 0,
+-						 (void *)priv, "%s",
+-						 reboot->dev->driver->name);
++						 (void *)priv, "%s", name);
+ 	if (IS_ERR(priv->reboot_mode_device)) {
+ 		ret = PTR_ERR(priv->reboot_mode_device);
+ 		goto error;

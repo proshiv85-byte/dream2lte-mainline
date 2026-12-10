@@ -1,7 +1,7 @@
 From 7b006302423ad58d1469cd568e33051baca3f1a9 Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Mon, 30 Nov 2026 18:52:10 +0200
-Subject: [PATCH 66/74] media: rear camera: S5K2L2 sensor and 73C3 companion
+Subject: [PATCH 66/78] media: rear camera: S5K2L2 sensor and 73C3 companion
 
 The Galaxy S8+ rear camera: an S5K2L2 12 MP dual pixel sensor behind
 the 73C3 camera companion, which feeds CSIS0 over 4 lanes at 2145 Mbps.
