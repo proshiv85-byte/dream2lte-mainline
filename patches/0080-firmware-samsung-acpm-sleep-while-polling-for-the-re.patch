@@ -1,7 +1,7 @@
 From 48fcf8d38dd530e5aa8963c22af87bcf74f51f66 Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Thu, 10 Dec 2026 22:08:49 +0200
-Subject: [PATCH 80/80] firmware: samsung: acpm: sleep while polling for the
+Subject: [PATCH 80/81] firmware: samsung: acpm: sleep while polling for the
  reply
 
 acpm_dequeue_by_polling() spins in udelay(20) steps until the firmware

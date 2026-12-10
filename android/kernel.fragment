@@ -147,3 +147,6 @@ CONFIG_VIDEO_SAMSUNG_S5P_MFC=y
 # uclamp (cpuctl cgroup uclamp.min/latency_sensitive, ADPF hints)
 CONFIG_UCLAMP_TASK=y
 CONFIG_UCLAMP_TASK_GROUP=y
+# system_server moves apps between the cpu/cpuset groups (else EACCES and background
+# apps keep competing with the foreground one)
+CONFIG_CGROUP_V1_SYS_NICE_ATTACH=y

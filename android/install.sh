@@ -60,6 +60,26 @@ grep -q '^# ---- mainline test boot' "$TMP/init.rc" && { echo "$SYSRC already ha
 cat android/init/mainline.rc >> "$TMP/init.rc"
 ph "mkdir -p $M/mainline/vendor"
 adb push "$TMP/init.rc" $M/mainline/init.rc >/dev/null
+
+# task profiles: AOSP's SFMainPolicy/SFRenderEnginePolicy put SurfaceFlinger in the
+# system-background cpuset, which Samsung's init limits to the little cores 0-3.
+# Pixels override them per device; give it the foreground cpuset (all cores).
+# App-switching test: missed frames 93 -> 5. mainline.rc bind-mounts this copy.
+adb pull $(dirname $(dirname $(dirname $SYSRC)))/task_profiles.json "$TMP/tp.json" >/dev/null
+python3 - "$TMP/tp.json" <<'PYEOF'
+import json, sys
+d = json.load(open(sys.argv[1]))
+n = 0
+for p in d["Profiles"]:
+    if p["Name"] in ("SFMainPolicy", "SFRenderEnginePolicy"):
+        for a in p["Actions"]:
+            if a["Name"] == "JoinCgroup" and a["Params"]["Controller"] == "cpuset":
+                a["Params"]["Path"] = "foreground"; n += 1
+assert n == 2, "SurfaceFlinger task profiles not found"
+json.dump(d, open(sys.argv[1], "w"), indent=2)
+PYEOF
+adb push "$TMP/tp.json" $M/mainline/task_profiles.json >/dev/null
+ph "chmod 644 $M/mainline/task_profiles.json; { ${TB}chcon u:object_r:task_profiles_file:s0 $M/mainline/task_profiles.json; true; }"
 # graphics libraries: only when they changed. From a running test boot the old files stay
 # mapped through the /vendor/lib64 overlay, so replacing them pins their space on the
 # 44 MB /metadata until the next reboot ("No space left on device").

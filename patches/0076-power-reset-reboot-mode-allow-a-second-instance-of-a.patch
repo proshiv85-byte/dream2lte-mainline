@@ -1,7 +1,7 @@
 From 21a7504f5279f088d45378a9b3a204b9efbd6fe8 Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Thu, 10 Dec 2026 20:38:45 +0200
-Subject: [PATCH 76/80] power: reset: reboot-mode: allow a second instance of a
+Subject: [PATCH 76/81] power: reset: reboot-mode: allow a second instance of a
  driver
 
 The class device of a reboot mode driver is named after the driver, so

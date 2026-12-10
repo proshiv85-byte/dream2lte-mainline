@@ -1,7 +1,7 @@
 From 34694c274f925d9df1185050e4c7a0f644522414 Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Sun, 15 Nov 2026 10:47:50 +0200
-Subject: [PATCH 45/80] WIP: scsi: ufs: exynos: ungate the clocks after they
+Subject: [PATCH 45/81] WIP: scsi: ufs: exynos: ungate the clocks after they
  are enabled
 
 The core calls setup_clocks() with PRE_CHANGE before it enables the

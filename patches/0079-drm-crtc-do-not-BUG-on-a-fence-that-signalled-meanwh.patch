@@ -1,7 +1,7 @@
 From 31ba4cab067a05e5a22ead392f4c8147c2d2f152 Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Thu, 10 Dec 2026 21:57:44 +0200
-Subject: [PATCH 79/80] drm: crtc: do not BUG on a fence that signalled
+Subject: [PATCH 79/81] drm: crtc: do not BUG on a fence that signalled
  meanwhile
 
 dma_fence_driver_name() and dma_fence_timeline_name() call the fence's

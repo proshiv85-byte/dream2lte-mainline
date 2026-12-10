@@ -20,6 +20,17 @@ on early-init
     # system suspend panics on this kernel (unsupported yet): keep a wakelock held
     write /sys/power/wake_lock mainline_nosuspend
 
+# ---- UI threads on the big cores (see install.sh: task_profiles.json). The composer's
+# ServiceCapacityLow profile (system-background, cores 0-3) is shared with many other
+# services, so move just its process once it runs. The foreground app gets a uclamp
+# floor of 30% (Samsung's 4.4 boosted it through schedtune; AOSP leaves 0): with
+# both, an app-switching + scrolling test went from 93 missed frames to 0
+    mount none /metadata/mainline/task_profiles.json /system/etc/task_profiles.json bind
+on property:init.svc.vendor.hwcomposer-2-1=running
+    write /dev/cpuset/foreground/cgroup.procs ${init.svc_debug_pid.vendor.hwcomposer-2-1}
+on boot
+    write /dev/cpuctl/top-app/cpu.uclamp.min 30
+
 # reboot without root: adb shell setprop debug.mainline.reboot recovery|normal|bootloader
 on property:debug.mainline.reboot=recovery
     setprop sys.powerctl reboot,recovery
@@ -83,6 +94,12 @@ on boot
 # (plain nl80211). An empty fragment is bind-mounted over the HAL's VINTF fragment.
 on early-init
     mount none /metadata/mainline/vintf-empty.xml /vendor/etc/vintf/manifest/android.hardware.wifi-service.xml bind
+# ---- no fingerprint driver on mainline: Samsung's fingerprint HAL retried opening the
+# sensor forever, ~1000 log lines a second (logd at 40% of a CPU). Hide it from the
+# framework and stop it (init parses the vendor .rc before this file can hide it)
+    mount none /metadata/mainline/vintf-empty.xml /vendor/etc/vintf/manifest/android.hardware.biometrics.fingerprint-service.samsung.xml bind
+on property:init.svc.vendor.fingerprint-default=running
+    stop vendor.fingerprint-default
 on property:init.svc.vendor.wifi_hal_legacy=running
     stop vendor.wifi_hal_legacy
 

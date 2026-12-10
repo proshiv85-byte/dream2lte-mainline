@@ -1,0 +1,95 @@
+From 5b951031b21a8ace3dc732cb69a28126f94b89bf Mon Sep 17 00:00:00 2001
+From: proshiv85-byte <proshiv85@gmail.com>
+Date: Thu, 10 Dec 2026 22:36:14 +0200
+Subject: [PATCH 81/81] cgroup: v1: optionally let CAP_SYS_NICE move tasks
+ between sched groups
+
+Android's system_server moves every app between the foreground and
+background groups of its v1 cpu, cpuset and blkio hierarchies. It has
+CAP_SYS_NICE but runs as another user than the apps, so the mainline
+permission check (root, or the task's own user) refuses with EACCES:
+background apps then keep competing with the foreground one.
+
+Add CONFIG_CGROUP_V1_SYS_NICE_ATTACH (default n): a writer with
+CAP_SYS_NICE may also move any task within a hierarchy that holds only
+those controllers, which matches what CAP_SYS_NICE already allows
+through sched_setattr(), sched_setaffinity() and ioprio_set(). Android's
+own kernels carry a similar change.
+
+Assisted-by: Claude Opus 5.5 (Anthropic)
+---
+ init/Kconfig              | 13 +++++++++++++
+ kernel/cgroup/cgroup-v1.c | 29 ++++++++++++++++++++++++++++-
+ 2 files changed, 41 insertions(+), 1 deletion(-)
+
+diff --git a/init/Kconfig b/init/Kconfig
+index da0826044..8fc8e5f2b 100644
+--- a/init/Kconfig
++++ b/init/Kconfig
+@@ -1338,6 +1338,19 @@ config CPUSETS_V1
+ 
+ 	  Say N if unsure.
+ 
++config CGROUP_V1_SYS_NICE_ATTACH
++	bool "Let CAP_SYS_NICE move any task between v1 cpu, cpuset and blkio groups"
++	depends on CPUSETS_V1 || CGROUP_SCHED || BLK_CGROUP
++	default n
++	help
++	  Normally only root or the task's own user may move a task to another
++	  cgroup v1 group. With this option, a process with CAP_SYS_NICE may
++	  also move any task between the groups of a hierarchy that holds only
++	  the cpu, cpuset and/or blkio controllers. Android's system_server needs this
++	  to move apps between its foreground and background groups.
++
++	  Say N if unsure.
++
+ config PROC_PID_CPUSET
+ 	bool "Include legacy /proc/<pid>/cpuset file"
+ 	depends on CPUSETS_V1
+diff --git a/kernel/cgroup/cgroup-v1.c b/kernel/cgroup/cgroup-v1.c
+index a4337c9b5..19e6fbd4a 100644
+--- a/kernel/cgroup/cgroup-v1.c
++++ b/kernel/cgroup/cgroup-v1.c
+@@ -495,6 +495,32 @@ static int cgroup_pidlist_show(struct seq_file *s, void *v)
+ 	return 0;
+ }
+ 
++/*
++ * Android moves the tasks of every app between its cpu, cpuset and blkio
++ * groups from system_server, which has CAP_SYS_NICE but runs as another user.
++ */
++static bool cgroup1_nice_may_attach(struct kernfs_open_file *of,
++				    struct cgroup *cgrp)
++{
++	u16 sched_mask = 0;
++
++	if (!IS_ENABLED(CONFIG_CGROUP_V1_SYS_NICE_ATTACH))
++		return false;
++#ifdef CONFIG_CPUSETS
++	sched_mask |= BIT(cpuset_cgrp_id);
++#endif
++#ifdef CONFIG_CGROUP_SCHED
++	sched_mask |= BIT(cpu_cgrp_id);
++#endif
++#ifdef CONFIG_BLK_CGROUP
++	sched_mask |= BIT(io_cgrp_id);	/* like ioprio_set() on another's task */
++#endif
++	if (cgrp->root->subsys_mask & ~sched_mask)
++		return false;
++
++	return file_ns_capable(of->file, &init_user_ns, CAP_SYS_NICE);
++}
++
+ static ssize_t __cgroup1_procs_write(struct kernfs_open_file *of,
+ 				     char *buf, size_t nbytes, loff_t off,
+ 				     bool threadgroup)
+@@ -523,7 +549,8 @@ static ssize_t __cgroup1_procs_write(struct kernfs_open_file *of,
+ 	tcred = get_task_cred(task);
+ 	if (!uid_eq(cred->euid, GLOBAL_ROOT_UID) &&
+ 	    !uid_eq(cred->euid, tcred->uid) &&
+-	    !uid_eq(cred->euid, tcred->suid))
++	    !uid_eq(cred->euid, tcred->suid) &&
++	    !cgroup1_nice_may_attach(of, cgrp))
+ 		ret = -EACCES;
+ 	put_cred(tcred);
+ 	if (ret)

@@ -1,7 +1,7 @@
 From a1b1b8f6bd5f1a67329eb2d36428dcc3eae70c0d Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Thu, 10 Dec 2026 20:01:09 +0200
-Subject: [PATCH 74/80] media: exynos8895-csis: allow cached capture buffers
+Subject: [PATCH 74/81] media: exynos8895-csis: allow cached capture buffers
 
 The software ISP reads every frame with the CPU, which is several times
 slower through an uncached mapping. Let userspace ask for non-coherent

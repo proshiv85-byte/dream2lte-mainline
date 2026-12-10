@@ -153,7 +153,7 @@ LIBS="-static-libstdc++ $W/prefix/lib/libdrm.a -L$W/devlibs -llog -lcutils -lsyn
 
 # ---- minigbm gralloc0 ----
 O=$W/minigbm-obj && rm -rf $O && mkdir -p $O
-F="-fPIC -O2 -DHAS_NO_AIDL_METADATA -DDRV_EXYNOS_HEAP -D_GNU_SOURCE -DLOG_TAG=\"minigbm\" -Wno-unused-parameter"
+F="-fPIC -O2 -DHAS_NO_AIDL_METADATA -DDRV_EXYNOS_HEAP -D_GNU_SOURCE -DLOG_TAG=\"minigbm\" -DLOG_NDEBUG=1 -Wno-unused-parameter"
 (cd minigbm
 for s in drv.c drv_helpers.c drv_array_helpers.c dumb_driver.c exynos_heap.c backend_mock.c \
 	 virtgpu.c virtgpu_cross_domain.c virtgpu_virgl.c; do
@@ -172,7 +172,7 @@ $CXX -shared -o $STAGE/hw/gralloc.minigbm.so $O/*.o -Wl,-soname,gralloc.minigbm.
 O=$W/hwc-obj && rm -rf $O && mkdir -p $O
 L=$W/aosp-inc/libbase
 F="-fPIC -O2 -std=c++20 -DANDROID -DHWC2_INCLUDE_STRINGIFICATION -DHWC2_USE_CPP11 -DHAS_LIBSYNC"
-F="$F -DLOG_TAG=\"drmhwc\" -Wno-unused-parameter -Wno-deprecated-declarations"
+F="$F -DLOG_TAG=\"drmhwc\" -DLOG_NDEBUG=1 -Wno-unused-parameter -Wno-deprecated-declarations"
 HI="-I. -I$A/shim $I -I$W/aosp-inc/libutils-src/include -I$L/include"
 (cd drm-hwc2
 for s in backend/BackendManager.cpp backend/ClientBackend.cpp backend/GenericBackend.cpp \
