@@ -1,7 +1,7 @@
 From 1c4d439598bc6326909bdebf3224983699dc5b94 Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Wed, 9 Dec 2026 20:01:21 +0200
-Subject: [PATCH 72/79] arm64: dts: exynos8895-dream2lte: rear camera module
+Subject: [PATCH 72/80] arm64: dts: exynos8895-dream2lte: rear camera module
  flash
 
 The rear camera module has a 4 MB SPI NOR flash with its calibration

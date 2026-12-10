@@ -143,3 +143,7 @@ CONFIG_VIDEO_S5K2L2=y
 CONFIG_VIDEO_S5C73C3=y
 CONFIG_VIDEO_AK7375=y
 CONFIG_VIDEO_SAMSUNG_S5P_MFC=y
+# Android boosts the foreground app, SurfaceFlinger and render threads through
+# uclamp (cpuctl cgroup uclamp.min/latency_sensitive, ADPF hints)
+CONFIG_UCLAMP_TASK=y
+CONFIG_UCLAMP_TASK_GROUP=y

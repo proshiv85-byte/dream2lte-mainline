@@ -1,7 +1,7 @@
 From 958758666553da4cce25c9b0011df03305b92575 Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Sun, 29 Nov 2026 03:26:35 +0200
-Subject: [PATCH 54/79] WIP: misc: samsung-shannon: Exynos8895 Shannon modem
+Subject: [PATCH 54/80] WIP: misc: samsung-shannon: Exynos8895 Shannon modem
  (CP) driver
 
 A driver for the Shannon modem CP of the Exynos8895, doing what Samsung's

@@ -1,0 +1,44 @@
+From 48fcf8d38dd530e5aa8963c22af87bcf74f51f66 Mon Sep 17 00:00:00 2001
+From: proshiv85-byte <proshiv85@gmail.com>
+Date: Thu, 10 Dec 2026 22:08:49 +0200
+Subject: [PATCH 80/80] firmware: samsung: acpm: sleep while polling for the
+ reply
+
+acpm_dequeue_by_polling() spins in udelay(20) steps until the firmware
+answers. A DVFS request takes the APM about 300 us, and schedutil sends
+one from its deadline-class kthread up to ~160 times a second per
+cluster on Exynos8895: the spinning kept ~5% of every CPU from all
+other tasks, SurfaceFlinger and the apps' render threads included.
+
+Every caller of acpm_do_xfer() already takes the channel's tx and rx
+mutexes, so the wait may sleep: use usleep_range(). On a Galaxy S8+
+running Android, sugov CPU time over a 14 s app-switching trace went
+from 1345 ms to 238 ms and the launcher's 90th percentile frame time
+from 30 ms to 20 ms.
+
+Assisted-by: Claude Opus 5.5 (Anthropic)
+---
+ drivers/firmware/samsung/exynos-acpm.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/firmware/samsung/exynos-acpm.c b/drivers/firmware/samsung/exynos-acpm.c
+index b80fe75be..674d9ce5c 100644
+--- a/drivers/firmware/samsung/exynos-acpm.c
++++ b/drivers/firmware/samsung/exynos-acpm.c
+@@ -399,8 +399,14 @@ static int acpm_dequeue_by_polling(struct acpm_chan *achan,
+ 			return 0;
+ 		}
+ 
+-		/* Determined experimentally. */
+-		udelay(20);
++		/*
++		 * Determined experimentally. Sleep rather than spin: every
++		 * caller holds the channel mutexes, so may sleep, and a DVFS
++		 * request takes the firmware ~300 us, which schedutil's
++		 * deadline-class kthread otherwise burned in udelay() hundreds
++		 * of times a second, keeping its CPU from everything else.
++		 */
++		usleep_range(20, 40);
+ 	} while (ktime_before(ktime_get(), timeout));
+ 
+ 	dev_err(dev, "Timeout! ch:%u s:%u bitmap:%lx.\n",
