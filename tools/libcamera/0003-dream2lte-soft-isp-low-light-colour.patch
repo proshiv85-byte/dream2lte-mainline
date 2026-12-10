@@ -1,0 +1,644 @@
+dream2lte: software ISP low light, colour, speed and defect pixels
+
+- AGC: where the sensor has a VBLANK control, let the exposure grow to
+  twice the nominal frame time (frame rate down to half, 15 fps) in low
+  light; the simple pipeline writes VBLANK first as a delayed control.
+  Past maximum exposure and analogue gain, add up to 4x digital gain in
+  the debayering (the AGC measures with it applied). Statistics every
+  second frame (was every fourth), matching the sensors' two frame
+  control delay, highlight protection (past 1 % of the image near
+  clipping do not brighten, past 4 % darken; untested on a real scene),
+  and larger steps (proportional gain 0.5, up to 2x up and
+  0.5x down per update): from a 16x error in about a second at 30 fps,
+  where it took more than ten.
+- Viewfinder and video streams default to the largest sensor mode up to
+  ~4 MP (the binned modes, 30 fps) instead of full resolution, which the
+  software ISP and applications such as qcam could not keep up with.
+- Defect pixel correction on the raw frame (CPU, in place, before the GPU
+  debayering) for 10 bit Bayer: one band of rows per frame is scanned for
+  samples well above their four same colour neighbours; pixels standing
+  out in three consecutive scans are replaced by the neighbours' mean in
+  every frame. LIBCAMERA_NO_DPC=1 turns it off.
+- Cached capture buffers (V4L2_MEMORY_FLAG_NON_COHERENT) where the driver
+  allows them: the CPU reads every frame for statistics and defects.
+- s5k2l2 / s5k3h1 tuning: generic colour correction matrices (no colour
+  chart yet), which also enables the Saturation control.
+
+diff --git a/include/libcamera/internal/software_isp/swstats_cpu.h b/include/libcamera/internal/software_isp/swstats_cpu.h
+index 359692d..c2b85fe 100644
+--- a/include/libcamera/internal/software_isp/swstats_cpu.h
++++ b/include/libcamera/internal/software_isp/swstats_cpu.h
+@@ -44,7 +44,8 @@ public:
+ 	 * Run stats once every 4 frames to ensure any previous
+ 	 * exposure changes have been applied.
+ 	 */
+-	static constexpr uint32_t kStatPerNumFrames = 4;
++	/* dream2lte: 2 (was 4), the sensors' control delay, for a faster AGC */
++	static constexpr uint32_t kStatPerNumFrames = 2;
+ 
+ 	bool isValid() const { return sharedStats_.fd().isValid(); }
+ 
+diff --git a/src/ipa/simple/algorithms/agc.cpp b/src/ipa/simple/algorithms/agc.cpp
+index a13a755..9f5baa3 100644
+--- a/src/ipa/simple/algorithms/agc.cpp
++++ b/src/ipa/simple/algorithms/agc.cpp
+@@ -53,22 +53,48 @@ static constexpr float kExposureSatisfactory = 0.2;
+  * This replaces the fixed 10% bang-bang step with a proportional correction
+  * that converges smoothly and avoids overshooting near the target.
+  */
+-static constexpr float kExpProportionalGain = 0.04;
++/*
++ * dream2lte: 0.5, with statistics every second frame (the sensors' control
++ * delay, so each correction sees the effect of the previous one): about a
++ * second from a 16x error instead of more than ten.
++ */
++static constexpr float kExpProportionalGain = 0.5;
+ 
+ /*
+  * Maximum multiplicative step per frame, to bound the correction when the
+  * scene changes dramatically.
+  */
+-static constexpr float kExpMaxStep = 0.15;
++static constexpr float kExpMaxStep = 1.0;	/* dream2lte: up to 2x up */
++static constexpr float kExpMinStep = -0.5;	/* and to half down */
++
++/* Digital gain, in the debayering, once exposure and analogue gain are maxed */
++static constexpr double kMaxDigitalGain = 4.0;
+ 
+ Agc::Agc()
+ {
+ }
+ 
++int Agc::configure(IPAContext &context,
++		   [[maybe_unused]] const IPAConfigInfo &configInfo)
++{
++	context.activeState.agc.dgain = 1.0;
++	return 0;
++}
++
++void Agc::prepare(IPAContext &context,
++		  [[maybe_unused]] const uint32_t frame,
++		  IPAFrameContext &frameContext,
++		  DebayerParams *params)
++{
++	frameContext.dgain = context.activeState.agc.dgain;
++	params->gains = params->gains * static_cast<float>(frameContext.dgain);
++}
++
+ void Agc::updateExposure(IPAContext &context, IPAFrameContext &frameContext, double exposureMSV)
+ {
+ 	int32_t &exposure = frameContext.sensor.exposure;
+ 	double &again = frameContext.sensor.gain;
++	double &dgain = context.activeState.agc.dgain;
+ 
+ 	double error = kExposureOptimal - exposureMSV;
+ 
+@@ -81,7 +107,7 @@ void Agc::updateExposure(IPAContext &context, IPAFrameContext &frameContext, dou
+ 	 * negative means too bright (decrease).
+ 	 */
+ 	float step = std::clamp(static_cast<float>(error) * kExpProportionalGain,
+-				-kExpMaxStep, kExpMaxStep);
++				kExpMinStep, kExpMaxStep);
+ 	float factor = 1.0f + step;
+ 
+ 	if (factor > 1.0f) {
+@@ -89,16 +115,20 @@ void Agc::updateExposure(IPAContext &context, IPAFrameContext &frameContext, dou
+ 		if (exposure < context.configuration.agc.exposureMax) {
+ 			int32_t next = static_cast<int32_t>(exposure * factor);
+ 			exposure = std::max(next, exposure + 1);
+-		} else {
++		} else if (again < context.configuration.agc.againMax) {
+ 			double next = again * factor;
+ 			if (next - again < context.configuration.agc.againMinStep)
+ 				again += context.configuration.agc.againMinStep;
+ 			else
+ 				again = next;
++		} else {
++			dgain = std::min(dgain * factor, kMaxDigitalGain);
+ 		}
+ 	} else {
+ 		/* Scene too bright: decrease gain first, then exposure. */
+-		if (again > context.configuration.agc.again10) {
++		if (dgain > 1.0) {
++			dgain = std::max(dgain * factor, 1.0);
++		} else if (again > context.configuration.agc.again10) {
+ 			double next = again * factor;
+ 			if (again - next < context.configuration.agc.againMinStep)
+ 				again -= context.configuration.agc.againMinStep;
+@@ -121,7 +151,7 @@ void Agc::updateExposure(IPAContext &context, IPAFrameContext &frameContext, dou
+ 	LOG(IPASoftExposure, Debug)
+ 		<< "exposureMSV " << exposureMSV
+ 		<< " error " << error << " factor " << factor
+-		<< " exp " << exposure << " again " << again;
++		<< " exp " << exposure << " again " << again << " dgain " << dgain;
+ }
+ 
+ void Agc::process(IPAContext &context,
+@@ -134,6 +164,7 @@ void Agc::process(IPAContext &context,
+ 		context.configuration.agc.lineDuration * frameContext.sensor.exposure;
+ 	metadata.set(controls::ExposureTime, exposureTime.get<std::micro>());
+ 	metadata.set(controls::AnalogueGain, frameContext.sensor.gain);
++	metadata.set(controls::DigitalGain, frameContext.dgain);
+ 
+ 	if (!context.activeState.agc.valid) {
+ 		/*
+@@ -177,8 +208,15 @@ void Agc::process(IPAContext &context,
+ 		return;
+ 	}
+ 
++	/* The statistics are taken before the digital gain: apply it */
++	unsigned int highlights = 0, total = 0;
+ 	for (unsigned int i = 0; i < histogramSize; i++) {
+-		unsigned int idx = (i - (i / yHistValsPerBinMod)) / yHistValsPerBin;
++		unsigned int j = std::min<unsigned int>(i * frameContext.dgain,
++							histogramSize - 1);
++		total += histogram[blackLevelHistIdx + i];
++		if (j >= histogramSize - histogramSize / 16)
++			highlights += histogram[blackLevelHistIdx + i];
++		unsigned int idx = (j - (j / yHistValsPerBinMod)) / yHistValsPerBin;
+ 		exposureBins[idx] += histogram[blackLevelHistIdx + i];
+ 	}
+ 
+@@ -189,6 +227,21 @@ void Agc::process(IPAContext &context,
+ 	}
+ 
+ 	float exposureMSV = (denom == 0 ? 0 : static_cast<float>(num) / denom);
++
++	/*
++	 * dream2lte: protect highlights. The MSV follows the bulk of the
++	 * image: a dark room with bright lights in it got the maximum exposure
++	 * and the lights clipped to white. Past 1 % of the image near clipping
++	 * do not brighten, past 4 % darken.
++	 */
++	if (total) {
++		float clipped = static_cast<float>(highlights) / total;
++		if (clipped > 0.04f)
++			exposureMSV = std::max(exposureMSV, kExposureOptimal + 1.0f);
++		else if (clipped > 0.01f)
++			exposureMSV = std::max<float>(exposureMSV, kExposureOptimal);
++	}
++
+ 	updateExposure(context, frameContext, exposureMSV);
+ }
+ 
+diff --git a/src/ipa/simple/algorithms/agc.h b/src/ipa/simple/algorithms/agc.h
+index 112d9f5..73c6fcf 100644
+--- a/src/ipa/simple/algorithms/agc.h
++++ b/src/ipa/simple/algorithms/agc.h
+@@ -19,6 +19,10 @@ public:
+ 	Agc();
+ 	~Agc() = default;
+ 
++	int configure(IPAContext &context, const IPAConfigInfo &configInfo) override;
++	void prepare(IPAContext &context, const uint32_t frame,
++		     IPAFrameContext &frameContext,
++		     DebayerParams *params) override;
+ 	void process(IPAContext &context, const uint32_t frame,
+ 		     IPAFrameContext &frameContext,
+ 		     const SwIspStats *stats,
+diff --git a/src/ipa/simple/data/s5k2l2.yaml b/src/ipa/simple/data/s5k2l2.yaml
+index a971611..a2d8400 100644
+--- a/src/ipa/simple/data/s5k2l2.yaml
++++ b/src/ipa/simple/data/s5k2l2.yaml
+@@ -5,6 +5,17 @@ version: 1
+ algorithms:
+   - BlackLevel:
+   - Awb:
++  # Generic matrices (no colour chart yet): rows sum to 1 so white stays white
++  - Ccm:
++      ccms:
++        - ct: 2850
++          ccm: [  2.00, -0.80, -0.20,
++                 -0.35,  1.65, -0.30,
++                  0.05, -0.95,  1.90 ]
++        - ct: 5000
++          ccm: [  1.75, -0.55, -0.20,
++                 -0.30,  1.60, -0.30,
++                  0.00, -0.60,  1.60 ]
+   - Adjust:
+   - Agc:
+   - Af:
+diff --git a/src/ipa/simple/data/s5k3h1.yaml b/src/ipa/simple/data/s5k3h1.yaml
+index aed9a81..be7f3ad 100644
+--- a/src/ipa/simple/data/s5k3h1.yaml
++++ b/src/ipa/simple/data/s5k3h1.yaml
+@@ -5,6 +5,17 @@ version: 1
+ algorithms:
+   - BlackLevel:
+   - Awb:
++  # Generic matrices (no colour chart yet): rows sum to 1 so white stays white
++  - Ccm:
++      ccms:
++        - ct: 2850
++          ccm: [  2.00, -0.80, -0.20,
++                 -0.35,  1.65, -0.30,
++                  0.05, -0.95,  1.90 ]
++        - ct: 5000
++          ccm: [  1.75, -0.55, -0.20,
++                 -0.30,  1.60, -0.30,
++                  0.00, -0.60,  1.60 ]
+   - Adjust:
+   - Agc:
+   - Af:
+diff --git a/src/ipa/simple/ipa_context.h b/src/ipa/simple/ipa_context.h
+index 0aa7d47..fd9a71c 100644
+--- a/src/ipa/simple/ipa_context.h
++++ b/src/ipa/simple/ipa_context.h
+@@ -29,6 +29,8 @@ struct IPASessionConfiguration {
+ 		int32_t exposureMin, exposureMax;
+ 		double againMin, againMax, again10, againMinStep;
+ 		utils::Duration lineDuration;
++		/* Frame length control, for exposures longer than the frame */
++		int32_t vblankMin, vblankMax, exposureMargin, height;
+ 	} agc;
+ 	struct {
+ 		std::optional<uint8_t> level;
+@@ -39,6 +41,7 @@ struct IPAActiveState {
+ 	struct {
+ 		int32_t exposure;
+ 		double again;
++		double dgain;
+ 		bool valid;
+ 	} agc;
+ 
+@@ -77,6 +80,8 @@ struct IPAFrameContext : public FrameContext {
+ 		double gain;
+ 	} sensor;
+ 
++	double dgain;
++
+ 	RGB<float> gains;
+ 
+ 	float gamma;
+diff --git a/src/ipa/simple/soft_simple.cpp b/src/ipa/simple/soft_simple.cpp
+index 5534910..5156dca 100644
+--- a/src/ipa/simple/soft_simple.cpp
++++ b/src/ipa/simple/soft_simple.cpp
+@@ -215,6 +215,29 @@ int IPASoftSimple::configure(const IPAConfigInfo &configInfo)
+ 		context_.sensorInfo.minLineLength * 1.0s / context_.sensorInfo.pixelRate;
+ 	context_.configuration.agc.exposureMin = exposureInfo.min().get<int32_t>();
+ 	context_.configuration.agc.exposureMax = exposureInfo.max().get<int32_t>();
++
++	/*
++	 * Where the sensor's frame length can be controlled, let the exposure
++	 * grow up to twice the nominal frame time (half the frame rate) in low
++	 * light, lengthening the frame with it.
++	 */
++	const auto vblankIt = sensorInfoMap_.find(V4L2_CID_VBLANK);
++	if (vblankIt != sensorInfoMap_.end()) {
++		auto &agc = context_.configuration.agc;
++		const int32_t vblankDef = vblankIt->second.def().get<int32_t>();
++		const int32_t height = context_.sensorInfo.outputSize.height;
++
++		agc.height = height;
++		agc.vblankMin = vblankDef;
++		agc.exposureMargin = height + vblankDef - agc.exposureMax;
++		agc.vblankMax = std::min(vblankIt->second.max().get<int32_t>(),
++					 height + 2 * vblankDef);
++		if (agc.exposureMargin >= 0 && agc.vblankMax > agc.vblankMin)
++			agc.exposureMax = height + agc.vblankMax - agc.exposureMargin;
++		else
++			agc.vblankMax = 0;
++	}
++
+ 	if (!context_.configuration.agc.exposureMin) {
+ 		LOG(IPASoft, Warning) << "Minimum exposure is zero, that can't be linear";
+ 		context_.configuration.agc.exposureMin = 1;
+@@ -330,6 +353,12 @@ void IPASoftSimple::processStats(const uint32_t frame,
+ 	ctrls.set(V4L2_CID_ANALOGUE_GAIN,
+ 		  static_cast<int32_t>(camHelper_ ? camHelper_->gainCode(againNew) : againNew));
+ 
++	const auto &agc = context_.configuration.agc;
++	if (agc.vblankMax) {
++		int32_t vblank = frameContext.sensor.exposure + agc.exposureMargin - agc.height;
++		ctrls.set(V4L2_CID_VBLANK, std::clamp(vblank, agc.vblankMin, agc.vblankMax));
++	}
++
+ 	setSensorControls.emit(ctrls);
+ }
+ 
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 73b4617..ac27419 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -573,6 +573,9 @@ SimpleCameraData::SimpleCameraData(SimplePipelineHandler *pipe,
+ 		{ V4L2_CID_ANALOGUE_GAIN, { delays.gainDelay, false } },
+ 		{ V4L2_CID_EXPOSURE, { delays.exposureDelay, false } },
+ 	};
++	/* The frame length goes first: it bounds the exposure */
++	if (sensor_->controls().count(V4L2_CID_VBLANK))
++		params[V4L2_CID_VBLANK] = { delays.vblankDelay, true };
+ 	delayedCtrls_ = std::make_unique<DelayedControls>(sensor_->device(), params);
+ 
+ 	LOG(SimplePipeline, Debug)
+@@ -1501,6 +1504,30 @@ SimplePipelineHandler::generateConfiguration(Camera *camera, Span<const StreamRo
+ 		cfg.pixelFormat = formats.begin()->first;
+ 		cfg.size = formats.begin()->second[0].max;
+ 
++		/*
++		 * dream2lte: a viewfinder or video stream defaults to the
++		 * largest sensor mode up to about 4 MP (the binned modes,
++		 * 30 fps) rather than full resolution, which the software ISP
++		 * and the applications cannot keep up with.
++		 */
++		if (role == StreamRole::Viewfinder ||
++		    role == StreamRole::VideoRecording) {
++			constexpr uint64_t kMaxArea = 2304 * 1728;
++			const SimpleCameraData::Configuration *best = nullptr;
++
++			for (const auto &pc : data->configs_) {
++				if (pc.captureSize.width * pc.captureSize.height > kMaxArea)
++					continue;
++				if (std::find(pc.outputFormats.begin(), pc.outputFormats.end(),
++					      cfg.pixelFormat) == pc.outputFormats.end())
++					continue;
++				if (!best || pc.outputSizes.max > best->outputSizes.max)
++					best = &pc;
++			}
++			if (best)
++				cfg.size = best->outputSizes.max;
++		}
++
+ 		config->addConfiguration(cfg);
+ 	}
+ 
+diff --git a/src/libcamera/software_isp/debayer_egl.cpp b/src/libcamera/software_isp/debayer_egl.cpp
+index 3414c8c..f18fd14 100644
+--- a/src/libcamera/software_isp/debayer_egl.cpp
++++ b/src/libcamera/software_isp/debayer_egl.cpp
+@@ -22,6 +22,8 @@
+ 
+ #include <libcamera/formats.h>
+ 
++#include "libcamera/internal/bayer_format.h"
++#include "libcamera/internal/dma_buf_allocator.h"
+ #include "libcamera/internal/formats.h"
+ #include "libcamera/internal/framebuffer.h"
+ 
+@@ -308,6 +310,14 @@ int DebayerEGL::configure(const StreamConfiguration &inputCfg,
+ 	width_ = inputCfg.size.width;
+ 	height_ = inputCfg.size.height;
+ 
++	/* dream2lte: defect pixel correction, for 10 bit raw */
++	const BayerFormat bayer = BayerFormat::fromPixelFormat(inputCfg.pixelFormat);
++	dpcEnabled_ = !getenv("LIBCAMERA_NO_DPC") && bayer.bitDepth == 10 &&
++		      (bayer.packing == BayerFormat::Packing::CSI2 ||
++		       bayer.packing == BayerFormat::Packing::None) &&
++		      dpc_.configure(width_, height_, inputCfg.stride,
++				     bayer.packing == BayerFormat::Packing::CSI2);
++
+ 	if (outputCfgs.size() != 1) {
+ 		LOG(Debayer, Error)
+ 			<< "Unsupported number of output streams: "
+@@ -636,6 +646,17 @@ void DebayerEGL::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 	std::optional<MappedFrameBuffer> inMapped;
+ 	std::optional<DmaSyncer> inDmaSyncer;
+ 
++	/* Correct defect pixels in the raw frame before the GPU reads it */
++	if (dpcEnabled_) {
++		DmaSyncer dpcSync(input->planes()[0].fd, DmaSyncer::SyncType::ReadWrite);
++		MappedFrameBuffer dpcMap(input, MappedFrameBuffer::MapFlag::ReadWrite);
++
++		if (dpcMap.isValid())
++			dpc_.process(frame, dpcMap.planes()[0].data());
++		if (frame % 64 == 0)
++			LOG(Debayer, Debug) << dpc_.count() << " defect pixels";
++	}
++
+ 	if (debayerGPU(input, output, params, &inMapped, &inDmaSyncer)) {
+ 		LOG(Debayer, Error) << "debayerGPU failed";
+ 		goto error;
+diff --git a/src/libcamera/software_isp/debayer_egl.h b/src/libcamera/software_isp/debayer_egl.h
+index d6223f3..84008fd 100644
+--- a/src/libcamera/software_isp/debayer_egl.h
++++ b/src/libcamera/software_isp/debayer_egl.h
+@@ -29,6 +29,7 @@
+ #include <GLES3/gl32.h>
+ 
+ #include "debayer.h"
++#include "defect_pixels.h"
+ 
+ namespace libcamera {
+ 
+@@ -116,6 +117,8 @@ private:
+ 	std::unique_ptr<SwStatsCpu> stats_;
+ 	eGL egl_;
+ 	uint32_t width_;
++	DefectPixels dpc_;
++	bool dpcEnabled_ = false;
+ 	uint32_t height_;
+ 	GLint glFormat_;
+ 	unsigned int bytesPerPixel_;
+diff --git a/src/libcamera/software_isp/defect_pixels.cpp b/src/libcamera/software_isp/defect_pixels.cpp
+new file mode 100644
+index 0000000..e10a3e2
+--- /dev/null
++++ b/src/libcamera/software_isp/defect_pixels.cpp
+@@ -0,0 +1,130 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * Defect pixel correction on raw Bayer frames, in place
++ *
++ * Hot and stuck pixels are found without a factory map: every frame one
++ * band of rows (1/kBands of the frame) is scanned for samples standing well
++ * above all four nearest samples of the same colour. A pixel's score goes
++ * up each time its band is scanned and it stands out, and down when it does
++ * not; at kScoreDefect consecutive hits (about a second apart) it counts as
++ * defective. Scene detail, point lights included, moves between scans or
++ * does not stand out in every one of them. Every frame, each defective
++ * pixel is replaced by the mean of its four same colour neighbours before
++ * the frame is debayered.
++ */
++
++#include "defect_pixels.h"
++
++#include <algorithm>
++
++namespace libcamera {
++
++bool DefectPixels::configure(unsigned int width, unsigned int height,
++			     unsigned int stride, bool packed)
++{
++	width_ = width;
++	height_ = height;
++	stride_ = stride;
++	packed_ = packed;
++	defects_.clear();
++
++	if (width < 8 || height < 8 || (packed && width % 4))
++		return false;
++
++	score_.assign(static_cast<size_t>(width) * height, 0);
++	return true;
++}
++
++unsigned int DefectPixels::get(const uint8_t *data, unsigned int x, unsigned int y) const
++{
++	const uint8_t *line = data + static_cast<size_t>(y) * stride_;
++
++	if (!packed_)
++		return (line[2 * x] | line[2 * x + 1] << 8) & 0x3ff;
++
++	const uint8_t *group = line + x / 4 * 5;
++	unsigned int i = x % 4;
++	return group[i] << 2 | ((group[4] >> (2 * i)) & 3);
++}
++
++void DefectPixels::set(uint8_t *data, unsigned int x, unsigned int y, unsigned int v) const
++{
++	uint8_t *line = data + static_cast<size_t>(y) * stride_;
++
++	if (!packed_) {
++		line[2 * x] = v & 0xff;
++		line[2 * x + 1] = v >> 8;
++		return;
++	}
++
++	uint8_t *group = line + x / 4 * 5;
++	unsigned int i = x % 4;
++	group[i] = v >> 2;
++	group[4] = (group[4] & ~(3 << (2 * i))) | ((v & 3) << (2 * i));
++}
++
++void DefectPixels::scan(const uint8_t *data, unsigned int band)
++{
++	const unsigned int bandHeight = (height_ + kBands - 1) / kBands;
++	const unsigned int y0 = std::max(2u, band * bandHeight);
++	const unsigned int y1 = std::min(height_ - 2, (band + 1) * bandHeight);
++
++	for (unsigned int y = y0; y < y1; y++) {
++		/* Sliding window along the line: x - 2 .. x + 2 */
++		unsigned int l2 = get(data, 0, y), l1 = get(data, 1, y);
++		unsigned int c = get(data, 2, y), r1 = get(data, 3, y);
++
++		for (unsigned int x = 2; x < width_ - 2; x++) {
++			unsigned int r2 = get(data, x + 2, y);
++			unsigned int up = get(data, x, y - 2);
++			unsigned int down = get(data, x, y + 2);
++			unsigned int nmax = std::max({ l2, r2, up, down });
++			unsigned int mean = (l2 + r2 + up + down) / 4;
++			bool hot = c > nmax + std::max(48u, mean / 2);
++
++			uint8_t &s = score_[static_cast<size_t>(y) * width_ + x];
++			if (hot)
++				s = std::min<uint8_t>(s + 1, kScoreMax);
++			else if (s)
++				s--;
++
++			l2 = l1;
++			l1 = c;
++			c = r1;
++			r1 = r2;
++		}
++	}
++
++	/* Rebuild the defect list for the band */
++	auto inBand = [&](uint32_t idx) {
++		unsigned int y = idx / width_;
++		return y >= y0 && y < y1;
++	};
++	defects_.erase(std::remove_if(defects_.begin(), defects_.end(), inBand),
++		       defects_.end());
++
++	for (unsigned int y = y0; y < y1; y++) {
++		const uint8_t *s = &score_[static_cast<size_t>(y) * width_];
++		for (unsigned int x = 2; x < width_ - 2; x++) {
++			if (s[x] >= kScoreDefect && defects_.size() < 4096)
++				defects_.push_back(y * width_ + x);
++		}
++	}
++}
++
++void DefectPixels::process(uint32_t frame, uint8_t *data)
++{
++	if (score_.empty())
++		return;
++
++	scan(data, frame % kBands);
++
++	for (uint32_t idx : defects_) {
++		unsigned int x = idx % width_, y = idx / width_;
++		unsigned int v = get(data, x - 2, y) + get(data, x + 2, y) +
++				 get(data, x, y - 2) + get(data, x, y + 2);
++		set(data, x, y, v / 4);
++	}
++}
++
++} /* namespace libcamera */
+diff --git a/src/libcamera/software_isp/defect_pixels.h b/src/libcamera/software_isp/defect_pixels.h
+new file mode 100644
+index 0000000..061af64
+--- /dev/null
++++ b/src/libcamera/software_isp/defect_pixels.h
+@@ -0,0 +1,40 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * Defect pixel correction on raw Bayer frames, in place
++ */
++
++#pragma once
++
++#include <stdint.h>
++#include <vector>
++
++namespace libcamera {
++
++class DefectPixels
++{
++public:
++	/* Only 10 bit Bayer, CSI-2 packed or 16 bit unpacked */
++	bool configure(unsigned int width, unsigned int height,
++		       unsigned int stride, bool packed);
++	void process(uint32_t frame, uint8_t *data);
++	unsigned int count() const { return defects_.size(); }
++
++private:
++	static constexpr unsigned int kBands = 16;
++	static constexpr uint8_t kScoreMax = 4;
++	static constexpr uint8_t kScoreDefect = 3;
++
++	unsigned int get(const uint8_t *data, unsigned int x, unsigned int y) const;
++	void set(uint8_t *data, unsigned int x, unsigned int y, unsigned int v) const;
++	void scan(const uint8_t *data, unsigned int band);
++
++	unsigned int width_ = 0;
++	unsigned int height_ = 0;
++	unsigned int stride_ = 0;
++	bool packed_ = false;
++
++	std::vector<uint8_t> score_;
++	std::vector<uint32_t> defects_;
++};
++
++} /* namespace libcamera */
+diff --git a/src/libcamera/software_isp/meson.build b/src/libcamera/software_isp/meson.build
+index 15f9e40..88a7d77 100644
+--- a/src/libcamera/software_isp/meson.build
++++ b/src/libcamera/software_isp/meson.build
+@@ -23,6 +23,7 @@ libcamera_internal_sources += files([
+     'benchmark.cpp',
+     'debayer.cpp',
+     'debayer_cpu.cpp',
++    'defect_pixels.cpp',
+     'software_isp.cpp',
+     'swstats_cpu.cpp',
+ ])
+diff --git a/src/libcamera/v4l2_videodevice.cpp b/src/libcamera/v4l2_videodevice.cpp
+index ca87598..f954993 100644
+--- a/src/libcamera/v4l2_videodevice.cpp
++++ b/src/libcamera/v4l2_videodevice.cpp
+@@ -1316,6 +1316,14 @@ int V4L2VideoDevice::requestBuffers(unsigned int count,
+ 	rb.count = count;
+ 	rb.type = bufferType_;
+ 	rb.memory = memoryType;
++	/*
++	 * dream2lte: cached capture buffers where the driver allows it. CPU
++	 * readers (the software ISP) are much faster; vb2 syncs the caches at
++	 * dequeue and around dma-buf CPU access.
++	 */
++	if (memoryType == V4L2_MEMORY_MMAP && count &&
++	    V4L2_TYPE_IS_CAPTURE(bufferType_))
++		rb.flags = V4L2_MEMORY_FLAG_NON_COHERENT;
+ 
+ 	ret = ioctl(VIDIOC_REQBUFS, &rb);
+ 	if (ret < 0) {

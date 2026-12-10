@@ -1,7 +1,7 @@
 From 0b3aeaea1f1f35392f2e09af81e21d599337345b Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Wed, 9 Dec 2026 20:01:21 +0200
-Subject: [PATCH 70/72] spi: s3c64xx: add the Exynos8895
+Subject: [PATCH 70/74] spi: s3c64xx: add the Exynos8895
 
 The Exynos8895's controllers have a 64 byte FIFO with 7-bit level fields
 at bits 15 (RX) and 6 (TX), as in the vendor driver; with the Exynos850

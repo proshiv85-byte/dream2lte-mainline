@@ -184,6 +184,26 @@ simple pipeline with the software ISP turns them into normal cameras (`cam`,
   position to the simple pipeline, which sets it on the sensor's lens.
   Also fixes the GPU debayer's statistics window, which lost its x/y
   offset: with a cropped output, AGC/AWB metered the top left corner.
+- Third patch: **low light, colour, speed, defect pixels**. At 30 fps both
+  sensors run out of exposure and analogue gain (16x) in an evening room,
+  which looked dim next to the vendor ISP. The AGC now lengthens the frame
+  through VBLANK (a delayed control the pipeline writes first) up to twice
+  the nominal frame time (15 fps), then adds up to 4x digital gain in the
+  debayering. It used to take >10 s to adapt: statistics only every 4th
+  frame, small proportional steps, and qcam streamed full resolution (the
+  default for every role) at 7.5 fps. Now statistics every 2nd frame (the
+  sensors' control delay), steps up to 2x / 0.5x per update, and viewfinder
+  / video streams default to the binned modes (<= ~4 MP): min to max gain in
+  ~40 frames. Defect pixels (the front sensor has a few dozen hot ones at
+  high gain; its own 0x0B06 single defect correction does nothing) are found
+  by scanning one band of rows per frame for samples well above their four
+  same colour neighbours, three scans in a row, and replaced in the raw
+  buffer on the CPU before the GPU reads it (`LIBCAMERA_NO_DPC=1` disables).
+  Capture buffers are cached (V4L2_MEMORY_FLAG_NON_COHERENT, allowed by the
+  CSIS driver). Generic colour correction matrices in the tuning files (no
+  colour chart yet: rows sum to 1). No noise reduction or lens shading
+  correction yet. Loading the rear module's calibration into the companion
+  did not fix colour or shading.
 - dma-buf heaps (`/dev/dma_heap/*`) for the software ISP: kernel config +
   udev rule [`rootfs/70-dma-heap.rules`](../rootfs/70-dma-heap.rules)
   (group `video`).
@@ -198,6 +218,38 @@ simple pipeline with the software ISP turns them into normal cameras (`cam`,
   nodes too).
 
 ## Next
+
+- **Rear image regression with patch 0003 (open, 2026-12-09)**: front looks
+  good, rear got worse in exposure and colour. User's test: RGB PC fans
+  glowing ~#c99999 show as white blobs with a green halo. Suspects, in
+  order:
+  1. AGC overshoot/pumping: the companion adds latency, so the rear's real
+     control delay is probably >2 frames (camera_sensor_properties says 2),
+     and the new big steps (0.5 gain, 2x/0.5x per update, stats every 2nd
+     frame) oscillate. Measure the delay (step exposure, watch frame mean),
+     set s5k2l2 exposure/gain/vblank delays to match, or use smaller steps
+     per sensor (tuning file option).
+  2. Highlight handling in the shader: AWB gains clamp each channel at 1,
+     then the CCM mixes clipped channels -> clipped light sources go white
+     and their edges get colour fringes (green: G is unclamped longest).
+     Fix: desaturate towards white as any channel nears clipping, or clamp
+     after the CCM only.
+  3. Mean-based AGC (MSV target 2.5) overexposes scenes with bright
+     sources; the vendor ISP protects highlights. Add a highlight limit
+     (e.g. top 1-2 % of the histogram below saturation).
+  4. The rear's colour matrix is the generic one, shared with the front;
+     the companion may already apply its own colour processing/gains.
+  Compare with `LIBCAMERA_NO_DPC=1` and with patch 0003 reverted to see
+  which part regressed.
+  Update: a capture of the PC (`/tmp/pc.ppm` era) showed 66 ms, 16x, 1.5x
+  digital gain with the fans clipped: suspect 3 confirmed as the main
+  cause (0003 raised the exposure ceiling). Highlight protection added to
+  the AGC (>1 % near clipping: no brightening, >4 %: darken) but NOT yet
+  verified: the next capture was black (phone moved). User then confirmed
+  "much better", but the green fringe around bright lights remains: next is
+  suspect 2 (shader: AWB gains clamp each channel at 1, then the CCM mixes
+  clipped channels; desaturate towards white near clipping or clamp after
+  the CCM only).
 
 - Rear camera: verifying OIS on a moving phone, the companion's AF/WDR
   features; front camera EEPROM calibration

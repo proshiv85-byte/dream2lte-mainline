@@ -1,0 +1,32 @@
+From a1b1b8f6bd5f1a67329eb2d36428dcc3eae70c0d Mon Sep 17 00:00:00 2001
+From: proshiv85-byte <proshiv85@gmail.com>
+Date: Thu, 10 Dec 2026 20:01:09 +0200
+Subject: [PATCH 74/74] media: exynos8895-csis: allow cached capture buffers
+
+The software ISP reads every frame with the CPU, which is several times
+slower through an uncached mapping. Let userspace ask for non-coherent
+(cached) buffers with V4L2_MEMORY_FLAG_NON_COHERENT; vb2 then does the
+cache maintenance at dequeue.
+
+Assisted-by: Claude Opus 5.5 (Anthropic)
+---
+ .../platform/samsung/exynos8895-csis/exynos8895-csis.c      | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/drivers/media/platform/samsung/exynos8895-csis/exynos8895-csis.c b/drivers/media/platform/samsung/exynos8895-csis/exynos8895-csis.c
+index 85172a30d..34042e53a 100644
+--- a/drivers/media/platform/samsung/exynos8895-csis/exynos8895-csis.c
++++ b/drivers/media/platform/samsung/exynos8895-csis/exynos8895-csis.c
+@@ -1079,6 +1079,12 @@ static int csis_probe(struct platform_device *pdev)
+ 	q->ops = &csis_vb2_ops;
+ 	q->mem_ops = &vb2_dma_contig_memops;
+ 	q->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC;
++	/*
++	 * Cached buffers on request (V4L2_MEMORY_FLAG_NON_COHERENT): the
++	 * software ISP reads every frame with the CPU, which is several
++	 * times slower through an uncached mapping.
++	 */
++	q->allow_cache_hints = 1;
+ 	q->lock = &csis->lock;
+ 	q->dev = dev;
+ 	q->min_queued_buffers = 1;

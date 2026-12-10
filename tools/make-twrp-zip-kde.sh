@@ -109,6 +109,15 @@ plasma
 #   sway     sway (ARMtix's original desktop)
 # Takes effect at the next login: reboot, or `loginctl terminate-user armtix`.
 EOF
+# KWin's virtual keyboard (maliit): the only one KWin shows on the lock
+# screen; wvkbd (armtix-osk) is a plain layer-shell client, hidden there
+grep -q '^\[Wayland\]' "$H/.config/kwinrc" 2>/dev/null && { echo "kwinrc: [Wayland] already there" >&2; exit 1; }
+cat >> "$H/.config/kwinrc" <<'EOF'
+
+[Wayland]
+InputMethod=/usr/share/applications/com.github.maliit.keyboard.desktop
+VirtualKeyboardEnabled=true
+EOF
 
 echo ">> file capabilities (chroot)"
 "${SSH[@]}" "getcap -r $CHROOT/usr 2>/dev/null" | awk -v r="$CHROOT" '{sub("^" r, "", $1); print $1, $2}' > "$A/caps.txt"

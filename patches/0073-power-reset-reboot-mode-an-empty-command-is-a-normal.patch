@@ -1,0 +1,37 @@
+From 0ae7038522ad2ad9bf0410fc8c91707e38b769a5 Mon Sep 17 00:00:00 2001
+From: proshiv85-byte <proshiv85@gmail.com>
+Date: Wed, 9 Dec 2026 23:43:28 +0200
+Subject: [PATCH 73/74] power: reset: reboot-mode: an empty command is a normal
+ reboot
+
+Android's init reboots to the system with LINUX_REBOOT_CMD_RESTART2 and
+an empty command string. get_reboot_mode_magic() only maps a NULL
+command to "normal", so "" matched no mode and no magic was written:
+the reboot reason of the previous boot stayed in the register. On
+dream2lte, after "reboot recovery" INFORM3 keeps the recovery magic and
+S-Boot booted TWRP again on every following reboot from TWRP or
+Android, instead of the system. Treat "" like NULL.
+
+Assisted-by: Claude Opus 5.5 (Anthropic)
+---
+ drivers/power/reset/reboot-mode.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/power/reset/reboot-mode.c b/drivers/power/reset/reboot-mode.c
+index 3611bed34..9fa5cb181 100644
+--- a/drivers/power/reset/reboot-mode.c
++++ b/drivers/power/reset/reboot-mode.c
+@@ -79,7 +79,12 @@ static unsigned int get_reboot_mode_magic(struct reboot_mode_driver *reboot,
+ 	struct mode_info *info;
+ 	char cmd_[110];
+ 
+-	if (!cmd)
++	/*
++	 * Android's init reboots to the system with LINUX_REBOOT_CMD_RESTART2
++	 * and an empty command: that is a normal reboot too, and must not
++	 * leave the previous magic (e.g. recovery) behind.
++	 */
++	if (!cmd || !*cmd)
+ 		cmd = normal;
+ 
+ 	list_for_each_entry(info, &reboot->head, list)

@@ -1,7 +1,7 @@
 From 1b76a1477dfcb23d9e44513ca69612de478c22ec Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Sat, 5 Dec 2026 10:19:16 +0200
-Subject: [PATCH 63/72] clk: samsung: exynos8895: keep the PWM's register clock
+Subject: [PATCH 63/74] clk: samsung: exynos8895: keep the PWM's register clock
  on
 
 The PWM block's timers count from OSCCLK, so its node names OSCCLK as

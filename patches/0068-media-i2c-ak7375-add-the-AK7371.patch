@@ -1,7 +1,7 @@
 From 061e365b332b80f10b8752a293596517cc173412 Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Wed, 9 Dec 2026 19:23:26 +0200
-Subject: [PATCH 68/72] media: i2c: ak7375: add the AK7371
+Subject: [PATCH 68/74] media: i2c: ak7375: add the AK7371
 
 The AK7371 is the 9-bit voice coil driver of the Galaxy S8's rear camera.
 Same register interface as the AK7375; position shifted by 7, standby
