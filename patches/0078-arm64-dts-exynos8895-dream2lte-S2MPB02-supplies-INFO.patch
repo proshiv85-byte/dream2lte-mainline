@@ -1,7 +1,7 @@
 From 1d2005e220f11d55a47a6337b8d543adb02c58da Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Thu, 10 Dec 2026 20:38:45 +0200
-Subject: [PATCH 78/78] arm64: dts: exynos8895-dream2lte: S2MPB02 supplies,
+Subject: [PATCH 78/79] arm64: dts: exynos8895-dream2lte: S2MPB02 supplies,
  INFORM2 on reboot
 
 - Mark the S2MPB02's BUCK1 and buck-boost always on: they feed the

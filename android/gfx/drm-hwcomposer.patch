@@ -1,5 +1,5 @@
 diff --git a/hwc2_device/hwc2_device.cpp b/hwc2_device/hwc2_device.cpp
-index 2f8b753..79e933c 100644
+index 2f8b753..75dba8d 100644
 --- a/hwc2_device/hwc2_device.cpp
 +++ b/hwc2_device/hwc2_device.cpp
 @@ -19,6 +19,7 @@
@@ -10,7 +10,68 @@ index 2f8b753..79e933c 100644
  #include <cassert>
  #include <cinttypes>
  #include <memory>
-@@ -485,11 +486,17 @@ static int32_t GetColorModes(hwc2_device_t *device, hwc2_display_t display,
+@@ -106,7 +107,7 @@ class Hwc2DeviceLayer : public FrontendLayerBase {
+     if (slot.has_value()) {
+       buffer_provided = swchain_slots_[slot.value()];
+       slot_id = slot.value();
+-      not_a_swapchain = true;
++      not_a_swapchain = false;
+     }
+ 
+     HwcLayer::LayerProperties lp;
+@@ -121,6 +122,9 @@ class Hwc2DeviceLayer : public FrontendLayerBase {
+           .slot_id = slot_id,
+           .bi = bo_info,
+       };
++      /* The layer keeps this slot's framebuffer: import it only once */
++      if (slot.has_value())
++        swchain_slots_[slot_id] = true;
+     }
+     lp.active_slot = {
+         .slot_id = slot_id,
+@@ -145,12 +149,15 @@ class Hwc2DeviceLayer : public FrontendLayerBase {
+       return std::nullopt;
+     }
+ 
+-    if (swchain_lookup_table_.count(*unique_id) == 0) {
+-      SwChainReassemble(*unique_id);
+-      return std::nullopt;
+-    }
+-
++    /* Learn the swapchain until its first buffer comes around again */
+     if (!swchain_reassembled_) {
++      SwChainReassemble(*unique_id);
++      if (!swchain_reassembled_)
++        return std::nullopt;
++    } else if (swchain_lookup_table_.count(*unique_id) == 0) {
++      /* A buffer from outside the known swapchain: learn it again */
++      SwChainClearCache();
++      SwChainReassemble(*unique_id);
+       return std::nullopt;
+     }
+ 
+@@ -159,15 +166,16 @@ class Hwc2DeviceLayer : public FrontendLayerBase {
+ 
+   void SwChainReassemble(BufferUniqueId unique_id) {
+     if (swchain_lookup_table_.count(unique_id) != 0) {
++      /* First buffer again (also a single-buffer layer): chain complete */
++      if (swchain_lookup_table_[unique_id] == 0) {
++        swchain_reassembled_ = true;
++        return;
++      }
+       if (swchain_lookup_table_[unique_id] ==
+           int(swchain_lookup_table_.size()) - 1) {
+         /* Skip same buffer */
+         return;
+       }
+-      if (swchain_lookup_table_[unique_id] == 0) {
+-        swchain_reassembled_ = true;
+-        return;
+-      }
+       /* Tracking error */
+       SwChainClearCache();
+       return;
+@@ -485,11 +493,17 @@ static int32_t GetColorModes(hwc2_device_t *device, hwc2_display_t display,
    if (modes.empty())
      return static_cast<int32_t>(HWC2::Error::BadConfig);
  
@@ -30,7 +91,7 @@ index 2f8b753..79e933c 100644
    return 0;
  }
  
-@@ -746,6 +753,12 @@ static int32_t GetReleaseFences(hwc2_device_t *device, hwc2_display_t display,
+@@ -746,6 +760,12 @@ static int32_t GetReleaseFences(hwc2_device_t *device, hwc2_display_t display,
  
    auto hwc2display = GetHwc2DeviceDisplay(*idisplay);
  
@@ -43,7 +104,7 @@ index 2f8b753..79e933c 100644
    if (*out_num_elements < hwc2display->release_fences.size()) {
      ALOGW("Overflow num_elements %d/%zu", *out_num_elements,
            hwc2display->release_fences.size());
-@@ -830,6 +843,12 @@ static int32_t GetChangedCompositionTypes(hwc2_device_t *device,
+@@ -830,6 +850,12 @@ static int32_t GetChangedCompositionTypes(hwc2_device_t *device,
  
    auto hwc2display = GetHwc2DeviceDisplay(*idisplay);
  

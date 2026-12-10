@@ -1,7 +1,7 @@
 From 96c37d1112354bbd027a573272c537a63b38f482 Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Thu, 10 Dec 2026 20:38:45 +0200
-Subject: [PATCH 75/78] regulator: s2mpb02: keep BUCK1 and the buck-boost on
+Subject: [PATCH 75/79] regulator: s2mpb02: keep BUCK1 and the buck-boost on
 
 BUCK1 and the buck-boost supply the S2MPB02's LDOs. The vendor kernel
 keeps them always on, and the driver relied on them being on at boot.

@@ -1,7 +1,7 @@
 From ea3472f60a94f5f03c6d38e442e808ef032635aa Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Sun, 15 Nov 2026 10:47:51 +0200
-Subject: [PATCH 49/78] WIP: arm64: dts: exynos8895: USB 3, USB reference
+Subject: [PATCH 49/79] WIP: arm64: dts: exynos8895: USB 3, USB reference
  clock, RTC alarm
 
 - DWC3 glue: the PHY reference clock, the link needs it

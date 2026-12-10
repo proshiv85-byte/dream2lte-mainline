@@ -112,7 +112,8 @@ fi
 # ---- Mesa (panfrost, with the G71 derivative fix) ----
 if [ ! -d mesa-$MESA ]; then
 	curl -fL https://archive.mesa3d.org/mesa-$MESA.tar.xz | tar -xJf -
-	(cd mesa-$MESA && patch -p1 < "$TOP/tools/mesa-g71/0001-pan-bi-fix-derivatives-on-Mali-G71.patch")
+	(cd mesa-$MESA && patch -p1 < "$TOP/tools/mesa-g71/0001-pan-bi-fix-derivatives-on-Mali-G71.patch" &&
+	 patch -p1 < "$A/mesa-panfrost-dmabuf-sync.patch")
 fi
 [ -x venv/bin/python ] || { python3 -m venv --system-site-packages venv && venv/bin/pip install -q mako pyyaml; }
 export PATH=$W/native-install/bin:$W/venv/bin:$PATH

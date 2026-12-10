@@ -1,0 +1,83 @@
+diff --color '--color=never' -ru a/src/gallium/drivers/panfrost/pan_resource.c b/src/gallium/drivers/panfrost/pan_resource.c
+--- a/src/gallium/drivers/panfrost/pan_resource.c
++++ b/src/gallium/drivers/panfrost/pan_resource.c
+@@ -9,6 +9,8 @@
+  */
+ 
+ #include <fcntl.h>
++#include <unistd.h>
++#include <linux/dma-buf.h>
+ #include <xf86drm.h>
+ #include "drm-uapi/drm_fourcc.h"
+ 
+@@ -1559,6 +1561,38 @@
+            !(rsrc->bo->flags & PAN_BO_SHARED));
+ }
+ 
++/*
++ * CPU access to an imported BO goes through the exporter's mapping, which may
++ * be cached (a dma-buf heap) on a GPU that does not snoop the CPU caches:
++ * bracket it with DMA_BUF_IOCTL_SYNC, as the dma-buf API asks. Without it,
++ * texture uploads into gralloc buffers (Android hardware bitmaps) reached the
++ * GPU with lines still in the CPU cache: icons with rows of stale data.
++ */
++static void
++panfrost_dmabuf_sync(struct panfrost_bo *bo, bool start, unsigned usage)
++{
++   struct dma_buf_sync sync = {0};
++   int fd;
++
++   if (!(bo->kmod_bo->flags & PAN_KMOD_BO_FLAG_IMPORTED))
++      return;
++
++   if (drmPrimeHandleToFD(panfrost_device_fd(bo->dev), panfrost_bo_handle(bo),
++                          DRM_CLOEXEC, &fd))
++      return;
++
++   sync.flags = start ? DMA_BUF_SYNC_START : DMA_BUF_SYNC_END;
++   if (usage & PIPE_MAP_READ)
++      sync.flags |= DMA_BUF_SYNC_READ;
++   if (usage & PIPE_MAP_WRITE)
++      sync.flags |= DMA_BUF_SYNC_WRITE;
++   if (!(usage & (PIPE_MAP_READ | PIPE_MAP_WRITE)))
++      sync.flags |= DMA_BUF_SYNC_RW;
++
++   drmIoctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
++   close(fd);
++}
++
+ static void *
+ panfrost_ptr_map(struct pipe_context *pctx, struct pipe_resource *resource,
+                  unsigned level,
+@@ -1798,6 +1832,9 @@
+             transfer->base.box.x, transfer->base.box.width);
+       }
+ 
++      panfrost_dmabuf_sync(bo, true, usage);
++      transfer->dmabuf_synced = bo;
++
+       return bo->ptr.cpu + rsrc->plane.layout.slices[level].offset_B +
+              box->z * transfer->base.layer_stride +
+              box_blocks.y *
+@@ -2331,6 +2368,9 @@
+       (struct panfrost_resource *)transfer->resource;
+    struct panfrost_device *dev = pan_device(pctx->screen);
+ 
++   if (trans->dmabuf_synced)
++      panfrost_dmabuf_sync(trans->dmabuf_synced, false, transfer->usage);
++
+    if (transfer->usage & PIPE_MAP_WRITE)
+       pan_crc_state_invalidate(&prsrc->crc_state);
+ 
+diff --color '--color=never' -ru a/src/gallium/drivers/panfrost/pan_resource.h b/src/gallium/drivers/panfrost/pan_resource.h
+--- a/src/gallium/drivers/panfrost/pan_resource.h
++++ b/src/gallium/drivers/panfrost/pan_resource.h
+@@ -126,6 +126,8 @@
+ struct panfrost_transfer {
+    struct pipe_transfer base;
+    void *map;
++   /* Imported BO mapped directly: DMA_BUF_IOCTL_SYNC ends at unmap */
++   struct panfrost_bo *dmabuf_synced;
+    struct {
+       struct pipe_resource *rsrc;
+       struct pipe_box box;

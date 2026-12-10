@@ -1,7 +1,7 @@
 From 5efa854060fdbf16bd0b0dfd457bbf7ed78a3d9c Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Wed, 9 Dec 2026 18:26:13 +0200
-Subject: [PATCH 65/78] i2c: exynos5: the Exynos8895 HSI2C TX FIFO is 16 bytes
+Subject: [PATCH 65/79] i2c: exynos5: the Exynos8895 HSI2C TX FIFO is 16 bytes
  deep
 
 With a FIFO depth of 64, writes longer than 64 bytes overfill the TX

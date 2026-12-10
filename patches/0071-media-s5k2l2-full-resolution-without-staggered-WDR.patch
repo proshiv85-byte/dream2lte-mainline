@@ -1,7 +1,7 @@
 From 84ef190e89ed7876ea2ac06012572e4972f6ba36 Mon Sep 17 00:00:00 2001
 From: proshiv85-byte <proshiv85@gmail.com>
 Date: Wed, 9 Dec 2026 20:01:21 +0200
-Subject: [PATCH 71/78] media: s5k2l2: full resolution without staggered WDR
+Subject: [PATCH 71/79] media: s5k2l2: full resolution without staggered WDR
 
 The vendor's 8064x3024 mode table turns the sensor's staggered WDR on
 (0x021e = 0x0100): alternate pixels then take the long exposure, which

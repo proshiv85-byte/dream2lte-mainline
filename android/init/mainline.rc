@@ -90,6 +90,16 @@ on property:init.svc.vendor.wifi_hal_legacy=running
 # own /vendor/etc/vintf/manifest.xml)
 on early-init
     mount none /metadata/mainline/vendor-manifest.xml /vendor/etc/vintf/manifest.xml bind
+# ---- the vendor fstab without the UFS (11120000.ufs) entries, which do not exist with the
+# test DTB: mount_all waited 20 s for each (CACHE, USERDATA twice, CPEFS), 80 s of boot
+    mount none /metadata/mainline/fstab.samsungexynos8895 /vendor/etc/fstab.samsungexynos8895 bind
+# "reboot recovery" writes the bootloader message to the fstab's /misc and is cancelled
+# when that fails; the renamed UFS node has no by-name links, so give it a RAM file
+# (S-Boot goes by INFORM3 anyway; the real MISC stays untouched)
+    mkdir /dev/block/platform/11120000.ufs 0755 root root
+    mkdir /dev/block/platform/11120000.ufs/by-name 0755 root root
+    write /dev/block/platform/11120000.ufs/by-name/MISC ""
+    chmod 0600 /dev/block/platform/11120000.ufs/by-name/MISC
 
 # ---- /data is new on every boot: the ROM ships Launcher3/SystemUI only verify-compiled,
 # so they ran in the JIT. postboot.sh AOT-compiles the always-visible apps and restarts

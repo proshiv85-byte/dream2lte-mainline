@@ -1,0 +1,48 @@
+From 31ba4cab067a05e5a22ead392f4c8147c2d2f152 Mon Sep 17 00:00:00 2001
+From: proshiv85-byte <proshiv85@gmail.com>
+Date: Thu, 10 Dec 2026 21:57:44 +0200
+Subject: [PATCH 79/79] drm: crtc: do not BUG on a fence that signalled
+ meanwhile
+
+dma_fence_driver_name() and dma_fence_timeline_name() call the fence's
+callbacks only if the fence has not signalled, but it can signal on
+another CPU right after that check. Signalling clears fence->ops for
+fences without release or wait ops, like the CRTC's, so fence_to_crtc()
+then sees NULL ops and hits its BUG_ON:
+
+  kernel BUG at drivers/gpu/drm/drm_crtc.c:161!
+  fence_to_crtc.part.0+0x0/0x4
+  dma_fence_driver_name+0x58/0x64
+  sync_file_get_name+0x58/0xa0
+  sync_file_ioctl+0x2e0/0x620
+
+Android's SurfaceFlinger asks for the names of the display's present
+fences (SYNC_IOC_FILE_INFO) and hit this within a minute of app
+switching. The CRTC outlives its fences, so container_of() on the lock
+stays valid: only BUG on ops that are someone else's.
+
+Assisted-by: Claude Opus 5.5 (Anthropic)
+---
+ drivers/gpu/drm/drm_crtc.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/drm_crtc.c b/drivers/gpu/drm/drm_crtc.c
+index 63ead8ba6..bcfc19e0c 100644
+--- a/drivers/gpu/drm/drm_crtc.c
++++ b/drivers/gpu/drm/drm_crtc.c
+@@ -158,7 +158,14 @@ static const struct dma_fence_ops drm_crtc_fence_ops;
+ 
+ static struct drm_crtc *fence_to_crtc(struct dma_fence *fence)
+ {
+-	BUG_ON(rcu_access_pointer(fence->ops) != &drm_crtc_fence_ops);
++	const struct dma_fence_ops *ops = rcu_access_pointer(fence->ops);
++
++	/*
++	 * The ops are cleared when the fence signals, which can happen on
++	 * another CPU right after dma_fence_driver_name() or
++	 * dma_fence_timeline_name() checked the fence and called us.
++	 */
++	BUG_ON(ops && ops != &drm_crtc_fence_ops);
+ 	return container_of(fence->extern_lock, struct drm_crtc, fence_lock);
+ }
+ 

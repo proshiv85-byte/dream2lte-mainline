@@ -45,10 +45,13 @@ if [ $MODE = twrp ]; then
 	ph "mount | grep -q ' /tmp/mainline-sys ' || mount -o ro /dev/block/by-name/SYSTEM /tmp/mainline-sys"
 	SYSRC=/tmp/mainline-sys/system/etc/init/hw/init.rc
 	PUSHTMP=/tmp
+	# TWRP's busybox may lack chcon and ls -Z (a mainline TWRP build has neither)
+	TB="toybox "
 else
 	M=/metadata
 	SYSRC=/system/etc/init/hw/init.rc
 	PUSHTMP=/data/local/tmp
+	TB=
 fi
 
 # init.rc: the stock one plus ours
@@ -64,15 +67,15 @@ want=$(cd $STAGE && find lib64 -type f | sort | xargs md5sum | md5sum | cut -d' 
 have=$(ph "cd $M/mainline/vendor 2>/dev/null && find lib64 -type f | sort | xargs md5sum | md5sum" | cut -d' ' -f1)
 if [ "$want" = "$have" ]; then
 	echo "graphics libraries unchanged"
-	ph "chmod u=rwX,go=rX $M/mainline/init.rc; { chcon u:object_r:metadata_file:s0 $M/mainline/init.rc; true; }"
+	ph "chmod u=rwX,go=rX $M/mainline/init.rc; { ${TB}chcon u:object_r:metadata_file:s0 $M/mainline/init.rc; true; }"
 else
 tar -C $STAGE -cf "$TMP/gfx.tar" lib64
 adb push "$TMP/gfx.tar" $PUSHTMP/mainline-gfx.tar >/dev/null
 ph "cd $M/mainline/vendor && rm -rf lib64 && tar -xf $PUSHTMP/mainline-gfx.tar && rm $PUSHTMP/mainline-gfx.tar &&
     chown -R 0:0 lib64 && chmod -R u=rwX,go=rX lib64 $M/mainline/init.rc &&
-    { chcon -R u:object_r:vendor_file:s0 lib64; chcon u:object_r:metadata_file:s0 $M/mainline/init.rc; true; } && sync"
+    { ${TB}chcon -R u:object_r:vendor_file:s0 lib64; ${TB}chcon u:object_r:metadata_file:s0 $M/mainline/init.rc; true; } && sync"
 # TWRP's busybox chcon returns 1 even when it relabels: check the labels instead
-ph "ls -Z $M/mainline/vendor/lib64/hw/hwcomposer.drm.so" | grep -q vendor_file ||
+ph "${TB}ls -Z $M/mainline/vendor/lib64/hw/hwcomposer.drm.so" | grep -q vendor_file ||
 	{ echo "relabeling /metadata/mainline failed" >&2; exit 1; }
 fi
 # Wi-Fi: modules (android/build.sh), the modprobe helper, and the firmware copied on the
@@ -105,12 +108,18 @@ open(p, "w").write("".join(out))
 print("  vendor manifest: %d radio HALs removed" % n)
 PYEOF
 	adb push "$TMP/vendor-manifest.xml" $M/mainline/vendor-manifest.xml >/dev/null
+	# the vendor fstab without the mounted UFS entries the test DTB renames (see
+	# mainline.rc); the raw emmc ones stay: "reboot recovery" needs /misc in the fstab
+	# (init writes the bootloader message there; mainline.rc gives it a RAM file)
+	ph "grep -v -E '^/dev/block/platform/11120000.ufs/.*[[:space:]](ext4|f2fs)[[:space:]]' $VEN/etc/fstab.samsungexynos8895 > $M/mainline/fstab.samsungexynos8895"
 	ph "cd $M/mainline/firmware/brcm &&
 	    cp $VEN/etc/wifi/bcmdhd_sta.bin_b0 brcmfmac4361-pcie.bin &&
 	    cp $VEN/etc/wifi/nvram.txt_r02j_b0 brcmfmac4361-pcie.txt &&
 	    cp $VEN/etc/wifi/bcmdhd_clm.blob brcmfmac4361-pcie.clm_blob &&
-	    chmod 755 $M/mainline/modprobe.sh $M/mainline/postboot.sh && chmod 644 $M/mainline/modules/*.ko $M/mainline/vintf-empty.xml $M/mainline/vendor-manifest.xml $M/mainline/display_settings.xml * &&
-	    { chcon -R u:object_r:metadata_file:s0 $M/mainline/modules $M/mainline/firmware $M/mainline/modprobe.sh $M/mainline/postboot.sh; chcon u:object_r:vendor_configs_file:s0 $M/mainline/vintf-empty.xml $M/mainline/vendor-manifest.xml; true; }"
+	    cp $VEN/firmware/companion_fw_2l2_3h1.bin $M/mainline/firmware/ &&
+	    chmod 644 $M/mainline/firmware/companion_fw_2l2_3h1.bin &&
+	    chmod 755 $M/mainline/modprobe.sh $M/mainline/postboot.sh && chmod 644 $M/mainline/modules/*.ko $M/mainline/vintf-empty.xml $M/mainline/vendor-manifest.xml $M/mainline/fstab.samsungexynos8895 $M/mainline/display_settings.xml * &&
+	    { ${TB}chcon -R u:object_r:metadata_file:s0 $M/mainline/modules $M/mainline/firmware $M/mainline/modprobe.sh $M/mainline/postboot.sh; ${TB}chcon u:object_r:vendor_configs_file:s0 $M/mainline/vintf-empty.xml $M/mainline/vendor-manifest.xml $M/mainline/fstab.samsungexynos8895; true; }"
 	ph "umount $VEN; rmdir $VEN" || true
 	echo "installed $(ls $MODS | wc -l) modules and the Wi-Fi firmware"
 fi

@@ -132,3 +132,14 @@ CONFIG_PM_WAKELOCKS=y
 # ("Userfaultfd GC check failed"), recompiled the boot image into the tmpfs /data
 # on every boot and apps ran without compiled code (47% janky frames).
 CONFIG_USERFAULTFD=y
+# Cameras built in (Android does not load this kernel's modules): CSIS, the
+# front S5K3H1, the rear S5K2L2 + 73C3 companion, the AK737x lenses, and the
+# MFC video codec with them (MEDIA_SUPPORT)
+CONFIG_MEDIA_SUPPORT=y
+CONFIG_VIDEO_DEV=y
+CONFIG_VIDEO_EXYNOS8895_CSIS=y
+CONFIG_VIDEO_S5K3H1=y
+CONFIG_VIDEO_S5K2L2=y
+CONFIG_VIDEO_S5C73C3=y
+CONFIG_VIDEO_AK7375=y
+CONFIG_VIDEO_SAMSUNG_S5P_MFC=y
