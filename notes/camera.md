@@ -264,6 +264,13 @@ simple pipeline with the software ISP turns them into normal cameras (`cam`,
   debayer shaders: fade to white once a channel passes 0.85 after the
   gains); user confirmed the halo is gone. Still poor (user): autofocus
   and how fast/well exposure adapts to light.
+  Patch 0005 (2026-12-10): AGC on total exposure with a continuous
+  top-10 % highlight limit, dead band, partial steps and a one-period
+  hold-off after each change (no more swinging, the room no longer goes
+  dark around a lamp); AF hill-climbs from the current lens position
+  (user: "MUCH better"). Open: in the dark, grey-world AWB gave R/B
+  gains < 1 under the pink PC fans -> whole picture green and clipped
+  lights green (the halo comes back when exposure/AWB go wrong).
 
 - Rear camera: verifying OIS on a moving phone, the companion's AF/WDR
   features; front camera EEPROM calibration

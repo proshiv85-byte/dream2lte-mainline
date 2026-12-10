@@ -1,0 +1,401 @@
+dream2lte: software ISP steady exposure, local autofocus
+
+- AGC: one total exposure (time x analogue x digital gain) scaled by a
+  factor and split again (longest time, lowest gain), based on the
+  frame's own values. The factor is the MSV towards its optimum, limited
+  so that the brightest 10 % of the image stays below clipping (a
+  continuous limit: small lights may clip, the room keeps its exposure;
+  the old 1 %/4 % clipped-pixel thresholds made it swing and darkened
+  the room around any lamp). Dead band 0.92..1.08, 70 % of the way per
+  step (in log), and one statistics period skipped after each change
+  (the rear sensor, behind its companion chip, applies changes late).
+- AF: the coarse search climbs from the current lens position instead
+  of sweeping the whole range (which swung the rear picture through far
+  and near on every refocus); it turns if the first step is clearly
+  worse and stops after two steps without a clear gain, then fine scans
+  around the peak. A flat or noisy curve leaves the lens where it was.
+
+diff --git a/src/ipa/simple/algorithms/af.cpp b/src/ipa/simple/algorithms/af.cpp
+index 7dea735..3e92463 100644
+--- a/src/ipa/simple/algorithms/af.cpp
++++ b/src/ipa/simple/algorithms/af.cpp
+@@ -101,13 +101,96 @@ void Af::queueRequest(IPAContext &context,
+ 
+ void Af::startScan(IPAContext &context)
+ {
++	/*
++	 * dream2lte: climb from where the lens is instead of sweeping the
++	 * whole range, which swung the picture through far and near focus on
++	 * every refocus. The first sample is taken where the lens stands.
++	 */
+ 	state_ = State::Coarse;
+ 	afState_ = controls::AfStateScanning;
+-	scanFrom_ = 0;
+-	scanTo_ = lensMax_;
+-	scanStep_ = coarseStep_;
+ 	samples_.clear();
+-	moveLens(context, scanFrom_);
++	climbStart_ = context.activeState.af.lensPosition;
++	climbDir_ = climbStart_ > lensMax_ / 2 ? -1 : 1;
++	climbFlipped_ = false;
++	climbImproved_ = false;
++	climbDrops_ = 0;
++}
++
++void Af::climb(IPAContext &context, int32_t pos, double focus)
++{
++	const int32_t step = static_cast<int32_t>(coarseStep_);
++	const double margin = 0.03 * (std::abs(climbBest_) + noise_);
++	int32_t next;
++
++	if (samples_.size() == 1) {
++		climbBest_ = focus;
++	} else if (focus > climbBest_ + margin) {
++		/* Clearly better: keep going */
++		climbBest_ = focus;
++		climbImproved_ = true;
++		climbDrops_ = 0;
++	} else {
++		/* Clearly worse: the curve has a peak (fine scan it) */
++		if (focus < climbBest_ - margin)
++			climbImproved_ = true;
++		/* Worse right away: the peak may be the other way */
++		if (focus < climbBest_ - margin && samples_.size() == 2 &&
++		    !climbFlipped_) {
++			climbFlipped_ = true;
++			climbDir_ = -climbDir_;
++			next = climbStart_ + climbDir_ * step;
++			if (next < 0 || next > lensMax_) {
++				endClimb(context);
++				return;
++			}
++			moveLens(context, next);
++			return;
++		}
++		/* Two steps without a clear gain: past the peak, or flat */
++		if (++climbDrops_ >= 2) {
++			endClimb(context);
++			return;
++		}
++	}
++
++	next = pos + climbDir_ * step;
++	if (next < 0 || next > lensMax_) {
++		/* At the end of the range: turn once, else done */
++		if (!climbFlipped_ && samples_.size() <= 2) {
++			climbFlipped_ = true;
++			climbDir_ = -climbDir_;
++			next = climbStart_ + climbDir_ * step;
++		} else {
++			endClimb(context);
++			return;
++		}
++	}
++	moveLens(context, next);
++}
++
++void Af::endClimb(IPAContext &context)
++{
++	if (climbImproved_) {
++		finishScan(context);	/* fine scan around the peak */
++		return;
++	}
++
++	/*
++	 * Nothing was clearly sharper than where the lens stood (a flat or
++	 * noisy curve): go back there rather than chase noise.
++	 */
++	LOG(IPASoftAf, Debug) << "flat, back to " << climbStart_;
++	moveLens(context, climbStart_);
++	afState_ = controls::AfStateFocused;
++	samples_.clear();
++	if (mode_ == controls::AfModeContinuous) {
++		state_ = State::Focused;
++		haveReference_ = false;
++		changedCount_ = 0;
++		stableCount_ = 0;
++	} else {
++		state_ = State::Idle;
++	}
+ }
+ 
+ void Af::moveLens(IPAContext &context, int32_t position)
+@@ -276,7 +359,9 @@ void Af::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
+ 		LOG(IPASoftAf, Debug) << "lens " << pos << " focus " << focus
+ 				      << " noise " << noise_;
+ 
+-		if (pos >= scanTo_)
++		if (state_ == State::Coarse)
++			climb(context, pos, focus);
++		else if (pos >= scanTo_)
+ 			finishScan(context);
+ 		else
+ 			moveLens(context, std::min(pos + scanStep_, scanTo_));
+diff --git a/src/ipa/simple/algorithms/af.h b/src/ipa/simple/algorithms/af.h
+index d5ce257..2c99fa5 100644
+--- a/src/ipa/simple/algorithms/af.h
++++ b/src/ipa/simple/algorithms/af.h
+@@ -33,11 +33,13 @@ private:
+ 	enum class State {
+ 		Idle,		/* Not focusing: manual, or locked in auto mode */
+ 		Settle,		/* Waiting for the exposure to settle */
+-		Coarse,		/* Sweeping the whole range */
++		Coarse,		/* Climbing from the current position */
+ 		Fine,		/* Sweeping around the coarse peak */
+ 		Focused,	/* Locked; watching for scene changes */
+ 	};
+ 
++	void climb(IPAContext &context, int32_t pos, double focus);
++	void endClimb(IPAContext &context);
+ 	void startScan(IPAContext &context);
+ 	void moveLens(IPAContext &context, int32_t position);
+ 	void finishScan(IPAContext &context);
+@@ -71,6 +73,14 @@ private:
+ 	double previous_ = 0.0;
+ 	unsigned int changedCount_ = 0;
+ 	unsigned int stableCount_ = 0;
++
++	/* Hill climb */
++	int32_t climbStart_ = 0;
++	int32_t climbDir_ = 1;
++	bool climbFlipped_ = false;
++	bool climbImproved_ = false;
++	unsigned int climbDrops_ = 0;
++	double climbBest_ = 0.0;
+ };
+ 
+ } /* namespace ipa::soft::algorithms */
+diff --git a/src/ipa/simple/algorithms/agc.cpp b/src/ipa/simple/algorithms/agc.cpp
+index 9f5baa3..f5422fb 100644
+--- a/src/ipa/simple/algorithms/agc.cpp
++++ b/src/ipa/simple/algorithms/agc.cpp
+@@ -32,41 +32,6 @@ static constexpr unsigned int kExposureBinsCount = 5;
+  */
+ static constexpr float kExposureOptimal = kExposureBinsCount / 2.0;
+ 
+-/*
+- * This implements the hysteresis for the exposure adjustment.
+- * It is small enough to have the exposure close to the optimal, and is big
+- * enough to prevent the exposure from wobbling around the optimal value.
+- */
+-static constexpr float kExposureSatisfactory = 0.2;
+-
+-/*
+- * Proportional gain for exposure/gain adjustment. Maps the MSV error to a
+- * multiplicative correction factor:
+- *
+- *   factor = 1.0 + kExpProportionalGain * error
+- *
+- * With kExpProportionalGain = 0.04:
+- *   - max error ~2.5 -> factor 1.10 (~10% step, same as before)
+- *   - error 1.0      -> factor 1.04 (~4% step)
+- *   - error 0.3      -> factor 1.012 (~1.2% step)
+- *
+- * This replaces the fixed 10% bang-bang step with a proportional correction
+- * that converges smoothly and avoids overshooting near the target.
+- */
+-/*
+- * dream2lte: 0.5, with statistics every second frame (the sensors' control
+- * delay, so each correction sees the effect of the previous one): about a
+- * second from a 16x error instead of more than ten.
+- */
+-static constexpr float kExpProportionalGain = 0.5;
+-
+-/*
+- * Maximum multiplicative step per frame, to bound the correction when the
+- * scene changes dramatically.
+- */
+-static constexpr float kExpMaxStep = 1.0;	/* dream2lte: up to 2x up */
+-static constexpr float kExpMinStep = -0.5;	/* and to half down */
+-
+ /* Digital gain, in the debayering, once exposure and analogue gain are maxed */
+ static constexpr double kMaxDigitalGain = 4.0;
+ 
+@@ -78,6 +43,7 @@ int Agc::configure(IPAContext &context,
+ 		   [[maybe_unused]] const IPAConfigInfo &configInfo)
+ {
+ 	context.activeState.agc.dgain = 1.0;
++	holdoff_ = 0;
+ 	return 0;
+ }
+ 
+@@ -90,68 +56,40 @@ void Agc::prepare(IPAContext &context,
+ 	params->gains = params->gains * static_cast<float>(frameContext.dgain);
+ }
+ 
+-void Agc::updateExposure(IPAContext &context, IPAFrameContext &frameContext, double exposureMSV)
++void Agc::updateExposure(IPAContext &context, IPAFrameContext &frameContext,
++			 double factor)
+ {
++	auto &cfg = context.configuration.agc;
+ 	int32_t &exposure = frameContext.sensor.exposure;
+ 	double &again = frameContext.sensor.gain;
+ 	double &dgain = context.activeState.agc.dgain;
+ 
+-	double error = kExposureOptimal - exposureMSV;
+-
+-	if (std::abs(error) <= kExposureSatisfactory)
+-		return;
+-
+ 	/*
+-	 * Compute a proportional correction factor. The sign of the error
+-	 * determines the direction: positive error means too dark (increase),
+-	 * negative means too bright (decrease).
++	 * dream2lte: one total exposure (time x analogue x digital gain),
++	 * scaled by the factor and split again with the longest exposure
++	 * time and the lowest gain that reach it. Based on the frame's own
++	 * values, so it does not matter which earlier change is in effect.
+ 	 */
+-	float step = std::clamp(static_cast<float>(error) * kExpProportionalGain,
+-				kExpMinStep, kExpMaxStep);
+-	float factor = 1.0f + step;
+-
+-	if (factor > 1.0f) {
+-		/* Scene too dark: increase exposure first, then gain. */
+-		if (exposure < context.configuration.agc.exposureMax) {
+-			int32_t next = static_cast<int32_t>(exposure * factor);
+-			exposure = std::max(next, exposure + 1);
+-		} else if (again < context.configuration.agc.againMax) {
+-			double next = again * factor;
+-			if (next - again < context.configuration.agc.againMinStep)
+-				again += context.configuration.agc.againMinStep;
+-			else
+-				again = next;
+-		} else {
+-			dgain = std::min(dgain * factor, kMaxDigitalGain);
+-		}
+-	} else {
+-		/* Scene too bright: decrease gain first, then exposure. */
+-		if (dgain > 1.0) {
+-			dgain = std::max(dgain * factor, 1.0);
+-		} else if (again > context.configuration.agc.again10) {
+-			double next = again * factor;
+-			if (again - next < context.configuration.agc.againMinStep)
+-				again -= context.configuration.agc.againMinStep;
+-			else
+-				again = next;
+-		} else {
+-			int32_t next = static_cast<int32_t>(exposure * factor);
+-			exposure = std::min(next, exposure - 1);
+-		}
+-	}
++	double total = exposure * again * frameContext.dgain;
++	double target = total * factor;
+ 
+-	exposure = std::clamp(exposure, context.configuration.agc.exposureMin,
+-			      context.configuration.agc.exposureMax);
+-	again = std::clamp(again, context.configuration.agc.againMin,
+-			   context.configuration.agc.againMax);
++	int32_t exp = std::clamp(static_cast<int32_t>(target / cfg.again10),
++				 cfg.exposureMin, cfg.exposureMax);
++	double rest = target / exp;
++	double ag = std::clamp(rest, cfg.again10, cfg.againMax);
++	if (rest < cfg.again10)
++		ag = std::max(rest, cfg.againMin);
++
++	exposure = exp;
++	again = ag;
++	dgain = std::clamp(rest / ag, 1.0, kMaxDigitalGain);
+ 
+ 	context.activeState.agc.exposure = exposure;
+ 	context.activeState.agc.again = again;
+ 
+ 	LOG(IPASoftExposure, Debug)
+-		<< "exposureMSV " << exposureMSV
+-		<< " error " << error << " factor " << factor
+-		<< " exp " << exposure << " again " << again << " dgain " << dgain;
++		<< "factor " << factor << " exp " << exposure
++		<< " again " << again << " dgain " << dgain;
+ }
+ 
+ void Agc::process(IPAContext &context,
+@@ -209,13 +147,11 @@ void Agc::process(IPAContext &context,
+ 	}
+ 
+ 	/* The statistics are taken before the digital gain: apply it */
+-	unsigned int highlights = 0, total = 0;
++	unsigned int total = 0;
+ 	for (unsigned int i = 0; i < histogramSize; i++) {
+ 		unsigned int j = std::min<unsigned int>(i * frameContext.dgain,
+ 							histogramSize - 1);
+ 		total += histogram[blackLevelHistIdx + i];
+-		if (j >= histogramSize - histogramSize / 16)
+-			highlights += histogram[blackLevelHistIdx + i];
+ 		unsigned int idx = (j - (j / yHistValsPerBinMod)) / yHistValsPerBin;
+ 		exposureBins[idx] += histogram[blackLevelHistIdx + i];
+ 	}
+@@ -227,22 +163,48 @@ void Agc::process(IPAContext &context,
+ 	}
+ 
+ 	float exposureMSV = (denom == 0 ? 0 : static_cast<float>(num) / denom);
++	if (!total || exposureMSV <= 0)
++		return;
+ 
+ 	/*
+-	 * dream2lte: protect highlights. The MSV follows the bulk of the
+-	 * image: a dark room with bright lights in it got the maximum exposure
+-	 * and the lights clipped to white. Past 1 % of the image near clipping
+-	 * do not brighten, past 4 % darken.
++	 * dream2lte: after a change, skip one statistics period: with the
++	 * companion chip the rear sensor applies changes later than its
++	 * nominal delay, and correcting a frame that does not show the last
++	 * change yet makes the exposure swing.
+ 	 */
+-	if (total) {
+-		float clipped = static_cast<float>(highlights) / total;
+-		if (clipped > 0.04f)
+-			exposureMSV = std::max(exposureMSV, kExposureOptimal + 1.0f);
+-		else if (clipped > 0.01f)
+-			exposureMSV = std::max<float>(exposureMSV, kExposureOptimal);
++	if (holdoff_) {
++		holdoff_--;
++		return;
+ 	}
+ 
+-	updateExposure(context, frameContext, exposureMSV);
++	/* Brightness: the MSV towards its optimum, as a factor */
++	double factor = kExposureOptimal / exposureMSV;
++
++	/*
++	 * Highlights: the brightest 10 % of the image (after the digital
++	 * gain) should stay below clipping. Small lights may clip, the room
++	 * around them keeps its exposure; a window or a lit wall limits it.
++	 * A continuous limit instead of thresholds, which made it swing.
++	 */
++	unsigned int above = 0, q90 = histogramSize - 1;
++	for (unsigned int i = histogramSize; i-- > 0;) {
++		above += histogram[blackLevelHistIdx + i];
++		if (above * 10 >= total) {
++			q90 = i;
++			break;
++		}
++	}
++	double top = (q90 + 0.5) * frameContext.dgain / histogramSize;
++	double limit = top >= 0.97 ? 0.7 : 0.9 / top;
++	factor = std::min(factor, limit);
++
++	/* Dead band, then only part of the way: no overshoot */
++	if (factor > 0.92 && factor < 1.08)
++		return;
++	factor = std::clamp(std::pow(factor, 0.7), 0.5, 2.0);
++
++	updateExposure(context, frameContext, factor);
++	holdoff_ = 1;
+ }
+ 
+ REGISTER_IPA_ALGORITHM(Agc, "Agc")
+diff --git a/src/ipa/simple/algorithms/agc.h b/src/ipa/simple/algorithms/agc.h
+index 73c6fcf..1f31010 100644
+--- a/src/ipa/simple/algorithms/agc.h
++++ b/src/ipa/simple/algorithms/agc.h
+@@ -29,7 +29,9 @@ public:
+ 		     ControlList &metadata) override;
+ 
+ private:
+-	void updateExposure(IPAContext &context, IPAFrameContext &frameContext, double exposureMSV);
++	void updateExposure(IPAContext &context, IPAFrameContext &frameContext, double factor);
++
++	unsigned int holdoff_ = 0;
+ };
+ 
+ } /* namespace ipa::soft::algorithms */
