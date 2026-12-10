@@ -79,6 +79,10 @@ assert n == 2, "SurfaceFlinger task profiles not found"
 json.dump(d, open(sys.argv[1], "w"), indent=2)
 PYEOF
 adb push "$TMP/tp.json" $M/mainline/task_profiles.json >/dev/null
+# the power HAL's config with mainline's nodes: the vendor one writes the 4.4 interactive
+# governor's and the Mali driver's nodes, so no hint boosted anything (see mainline.rc)
+adb push android/powerhint.json $M/mainline/powerhint.json >/dev/null
+ph "chmod 644 $M/mainline/powerhint.json; { ${TB}chcon u:object_r:vendor_configs_file:s0 $M/mainline/powerhint.json; true; }"
 ph "chmod 644 $M/mainline/task_profiles.json; { ${TB}chcon u:object_r:task_profiles_file:s0 $M/mainline/task_profiles.json; true; }"
 # graphics libraries: only when they changed. From a running test boot the old files stay
 # mapped through the /vendor/lib64 overlay, so replacing them pins their space on the

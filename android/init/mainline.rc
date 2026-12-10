@@ -26,6 +26,11 @@ on early-init
 # floor of 30% (Samsung's 4.4 boosted it through schedtune; AOSP leaves 0): with
 # both, an app-switching + scrolling test went from 93 missed frames to 0
     mount none /metadata/mainline/task_profiles.json /system/etc/task_profiles.json bind
+# ---- power HAL (pixel-libperfmgr): android/powerhint.json, the vendor's hints and values
+# on mainline's nodes. Touch raises the minimum CPU clocks; app launch also the
+# foreground app's uclamp floor (60%, 5 s) instead of the interactive governor's boost.
+# Its defaults keep the GPU floor and the uclamp floor set below.
+    mount none /metadata/mainline/powerhint.json /vendor/etc/powerhint.json bind
 on property:init.svc.vendor.hwcomposer-2-1=running
     write /dev/cpuset/foreground/cgroup.procs ${init.svc_debug_pid.vendor.hwcomposer-2-1}
 on boot
