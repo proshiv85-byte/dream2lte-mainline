@@ -22,6 +22,7 @@ if [ ! -d "$W/src" ]; then
 	git -C "$W/src" apply "$PWD"/0001-dream2lte-exynos8895-csis-and-s5k3h1.patch
 	git -C "$W/src" apply "$PWD"/0002-dream2lte-soft-isp-contrast-autofocus.patch
 	git -C "$W/src" apply "$PWD"/0003-dream2lte-soft-isp-low-light-colour.patch
+	git -C "$W/src" apply "$PWD"/0004-dream2lte-soft-isp-highlight-desaturation.patch
 fi
 tar -C "$W/src" --exclude=.git -czf - . | $PH 'rm -rf /root/cam/libcamera && mkdir -p /root/cam/libcamera && tar -C /root/cam/libcamera -xzf -'
 $PH "QCAM=$QCAM; "'cd /root/cam/libcamera &&

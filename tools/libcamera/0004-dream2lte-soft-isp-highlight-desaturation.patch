@@ -1,0 +1,67 @@
+dream2lte: software ISP highlight desaturation
+
+The white balance (and digital) gains push red and blue past 1.0 before
+green; each channel was clamped on its own and the CCM then mixed the
+clipped channels, which drew a green halo around bright lights (and
+coloured light sources went white with a green edge). Fade pixels
+towards neutral white once any channel passes 0.85 after the gains, in
+both GPU debayer shaders.
+
+diff --git a/src/libcamera/shaders/bayer_1x_packed.frag b/src/libcamera/shaders/bayer_1x_packed.frag
+index 0b641a5..4d15891 100644
+--- a/src/libcamera/shaders/bayer_1x_packed.frag
++++ b/src/libcamera/shaders/bayer_1x_packed.frag
+@@ -233,11 +233,23 @@ void main(void)
+ 	rgb = (rgb - blacklevel) / (1.0 - blacklevel);
+ 
+ 	/* Apply AWB gains, and saturate each channel at sensor range */
+-	rgb = clamp(rgb * awb, vec3(0.0), vec3(1.0));
++	rgb = rgb * awb;
++
++	/*
++	 * Highlights: once a channel nears clipping (in the sensor or through
++	 * the gains) the ratios between channels, and so the colour, are
++	 * wrong; the CCM then turns clipped light sources and their edges
++	 * green or magenta. Fade such pixels towards neutral white.
++	 */
++	float hl = smoothstep(0.85, 1.0, max(rgb.r, max(rgb.g, rgb.b)));
++	rgb = clamp(rgb, vec3(0.0), vec3(1.0));
+ 
+ 	/* Colour Correction Matrix */
+ 	rgb = ccm * rgb;
+ 
++	rgb = clamp(rgb, 0.0, 1.0);
++	rgb = mix(rgb, vec3(max(rgb.r, max(rgb.g, rgb.b))), hl);
++
+ 	/*
+ 	 * Contrast
+ 	 * contrastExp 0..2 contrast to 0..infinity; avoid actual infinity at tan(pi/2)
+diff --git a/src/libcamera/shaders/bayer_unpacked.frag b/src/libcamera/shaders/bayer_unpacked.frag
+index 10c5e94..608eb06 100644
+--- a/src/libcamera/shaders/bayer_unpacked.frag
++++ b/src/libcamera/shaders/bayer_unpacked.frag
+@@ -136,11 +136,23 @@ void main(void) {
+     rgb = (rgb - blacklevel) / (1.0 - blacklevel);
+ 
+     /* Apply AWB gains, and saturate each channel at sensor range */
+-    rgb = clamp(rgb * awb, vec3(0.0), vec3(1.0));
++    rgb = rgb * awb;
++
++    /*
++     * Highlights: once a channel nears clipping (in the sensor or through
++     * the gains) the ratios between channels, and so the colour, are
++     * wrong; the CCM then turns clipped light sources and their edges
++     * green or magenta. Fade such pixels towards neutral white.
++     */
++    float hl = smoothstep(0.85, 1.0, max(rgb.r, max(rgb.g, rgb.b)));
++    rgb = clamp(rgb, vec3(0.0), vec3(1.0));
+ 
+     /* Colour Correction Matrix */
+     rgb = ccm * rgb;
+ 
++    rgb = clamp(rgb, 0.0, 1.0);
++    rgb = mix(rgb, vec3(max(rgb.r, max(rgb.g, rgb.b))), hl);
++
+     /*
+      * Contrast
+      */

@@ -209,7 +209,9 @@ simple pipeline with the software ISP turns them into normal cameras (`cam`,
   buffer on the CPU before the GPU reads it (`LIBCAMERA_NO_DPC=1` disables).
   Capture buffers are cached (V4L2_MEMORY_FLAG_NON_COHERENT, allowed by the
   CSIS driver). Generic colour correction matrices in the tuning files (no
-  colour chart yet: rows sum to 1). No noise reduction or lens shading
+  colour chart yet: rows sum to 1). Fourth patch: highlights fade to
+  white instead of clipping per channel (no green halo around lights).
+  No noise reduction or lens shading
   correction yet. Loading the rear module's calibration into the companion
   did not fix colour or shading.
 - dma-buf heaps (`/dev/dma_heap/*`) for the software ISP: kernel config +
@@ -258,6 +260,10 @@ simple pipeline with the software ISP turns them into normal cameras (`cam`,
   suspect 2 (shader: AWB gains clamp each channel at 1, then the CCM mixes
   clipped channels; desaturate towards white near clipping or clamp after
   the CCM only).
+  Fixed 2026-12-10 with patch 0004 (highlight desaturation in the GPU
+  debayer shaders: fade to white once a channel passes 0.85 after the
+  gains); user confirmed the halo is gone. Still poor (user): autofocus
+  and how fast/well exposure adapts to light.
 
 - Rear camera: verifying OIS on a moving phone, the companion's AF/WDR
   features; front camera EEPROM calibration

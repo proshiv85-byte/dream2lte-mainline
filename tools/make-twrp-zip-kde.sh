@@ -57,6 +57,7 @@ usr/lib/firmware/abox/APBargeIn_AUDIO_SLSI.bin
 usr/lib/firmware/abox/APBiBF_AUDIO_SLSI.bin
 usr/lib/firmware/abox/AP_AUDIO_SLSI.bin
 usr/lib/firmware/s5p-mfc-v11.fw
+usr/lib/firmware/companion_fw_2l2_3h1.bin
 usr/lib/firmware/exynos8895_acpm_dvfs.fw
 "
 # development leftovers, OpenRC's cached dependency tree (rebuilt at boot)

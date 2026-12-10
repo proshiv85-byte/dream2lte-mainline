@@ -163,6 +163,9 @@ if [ -b "$VENDOR" ] && { mount -t ext4 -o ro,noload $VENDOR $VENMNT 2>/dev/null 
 	copy firmware/mfc_fw.bin s5p-mfc-v11.fw
 	[ -f $FW/s5p-mfc-v11.fw ] && ui "  video decoder: ok" || ui "  WARNING: video decoder firmware missing"
 
+	copy firmware/companion_fw_2l2_3h1.bin companion_fw_2l2_3h1.bin
+	[ -f $FW/companion_fw_2l2_3h1.bin ] && ui "  rear camera: ok" || ui "  WARNING: rear camera companion firmware missing"
+
 	ui "  $n files copied"
 	[ -n "$miss" ] && ui "  missing:$miss"
 	umount $VENMNT
